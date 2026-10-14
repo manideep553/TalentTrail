@@ -1,0 +1,14 @@
+{
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test accounts.test.js company-preferences.test.js security.test.js locations.test.js job-search.test.js role-options.test.js job-fit.test.js job-description.test.js jobspipe.test.js jobspipe.integration.test.js fit-meter.test.js experience-options.test.js assessment-cache.test.js launch.test.js job-pagination.test.js job-library.test.js hosting.test.js hosting.integration.test.js",
+    "backup": "node backups.js",
+    "start": "node server.js",
+    "start:app-only": "AUTO_START_OLLAMA=0 node server.js"
+  },
+  "dependencies": {
+    "country-state-city": "3.2.1"
+  }
+}

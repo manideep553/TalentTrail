@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite.part
+backups/
+.data/
+node_modules/

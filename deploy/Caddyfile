@@ -1,0 +1,18 @@
+# Run this on the AI host, not the application host.
+# Set AI_DOMAIN and AI_GATEWAY_TOKEN in this host's secret environment.
+# Ollama must listen on 127.0.0.1:11434; firewall TCP 11434 from external access.
+{$AI_DOMAIN} {
+  @authorized {
+    header Authorization "Bearer {$AI_GATEWAY_TOKEN}"
+    path /api/tags /api/generate
+    method GET POST
+  }
+  handle @authorized {
+    reverse_proxy 127.0.0.1:11434 {
+      header_up -Authorization
+    }
+  }
+  handle {
+    respond "Unauthorized" 401
+  }
+}

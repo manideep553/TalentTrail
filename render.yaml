@@ -1,0 +1,44 @@
+services:
+  - type: web
+    name: talenttrail
+    runtime: node
+    plan: starter
+    numInstances: 1
+    buildCommand: npm ci
+    startCommand: npm run start:app-only
+    healthCheckPath: /healthz
+    disk:
+      name: talenttrail-data
+      mountPath: /var/data/talenttrail
+      sizeGB: 5
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: APP_DATA_DIR
+        value: /var/data/talenttrail
+      - key: BACKUP_DIR
+        value: /var/data/talenttrail/backups
+      - key: BACKUP_INTERVAL_HOURS
+        value: "24"
+      - key: BACKUP_RETENTION
+        value: "14"
+      - key: AI_CONCURRENCY
+        value: "1"
+      - key: AI_QUEUE_MAX
+        value: "32"
+      - key: AI_QUEUE_WAIT_MS
+        value: "30000"
+      - key: PUBLIC_ORIGIN
+        sync: false
+      - key: JOBSPIPE_API_KEY
+        sync: false
+      - key: OLLAMA_BASE_URL
+        sync: false
+      - key: OLLAMA_API_KEY
+        sync: false
+      - key: OLLAMA_MODEL
+        sync: false
