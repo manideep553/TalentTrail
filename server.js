@@ -7,7 +7,7 @@ const { parseCompanies, prioritizeJobs, companyMatches } = require("./company-pr
 const { securityHeaders, createRateLimiter, readJsonBody } = require("./security");
 const { postingUrl, contactEmail } = require("./safe-links");
 const { searchLocations, resolveGeography } = require("./locations");
-const { searchJobsPipeBatch, technologySearchPlans, technologyGroup, nextTechnologyPage } = require("./jobspipe");
+const { searchJobsPipeBatch, technologySearchPlans, technologyGroup, nextTechnologyPage, searchFilters } = require("./jobspipe");
 const { candidateSnapshot, assessJob, applyExperienceRule } = require("./job-fit");
 const { randomUUID } = require("node:crypto");
 const { matches: experienceFits, group: experienceGroup } = require("./experience-options");
@@ -17,6 +17,7 @@ const {hostingConfig,loadLocalEnv} = require("./hosting-config");
 const {AIQueue} = require("./ai-queue");
 const {ollamaFetch} = require("./ollama-client");
 const {createBackupManager} = require("./backups");
+const {createBilling} = require("./billing");
 const jobSearchSessions = new Map();
 
 const root = __dirname;
@@ -272,6 +273,7 @@ function recoverSearchSession(request, token) {
 }
 
 async function handleJobs(request, response) {
+  let quotaReservation=null;
   const apiKey = process.env.JOBSPIPE_API_KEY;
   if (!apiKey) {
     sendJson(response, 503, { ok: false, jobs: [], error: "JobsPipe API key is not configured." });
@@ -304,8 +306,10 @@ async function handleJobs(request, response) {
     const plan = plans[planIndex];
     const cursor = state?.pending?.[0]?.cursor || "";
     let page;
-    try { page = await searchJobsPipeBatch(apiKey, plan, { cursor, limit:Math.min(200, 500 - (state?.rawJobs?.length || 0)) }); }
-    catch (error) { error.status = error.upstreamStatus === 429 ? 429 : 502; throw error; }
+    quotaReservation=billing.reserve(user);
+    const batchLimit=Math.min(200, 500 - (state?.rawJobs?.length || 0));
+    try { page = await accounts.businessSearch(request,{provider:"jobspipe-v1",filters:searchFilters(plan,cursor,batchLimit),batchLimit},()=>searchJobsPipeBatch(apiKey, plan, { cursor, limit:batchLimit })); }
+    catch (error) { error.status = error.status || (error.upstreamStatus === 429 ? 429 : 502); throw error; }
     const accepted = page.jobs.map(job => ({ job, group: technologyGroup(job, plan) })).filter(item => item.group);
     const collected = { jobs: accepted, errors: plan.technologyStage && plan.technologyStage !== "all" && page.jobs.some(job => !Array.isArray(job.technologies))
       ? ["JobsPipe omitted technology data for some postings; those postings could not be classified."] : [],
@@ -319,6 +323,7 @@ async function handleJobs(request, response) {
     if (page.warning) queryErrors.push(page.warning);
 
     if (!rawJobs.length && queryErrors.length) {
+      billing.finish(quotaReservation,false);
       sendJson(response, 502, {
         ok: false,
         jobs: [],
@@ -389,8 +394,11 @@ async function handleJobs(request, response) {
     };
     state.result = result;
     if (body.customerId) accounts.saveJobSearch(request, body.customerId, { state, result }, token || undefined);
+    if (body.customerId) accounts.recordBusinessWork(request,body.customerId,"search");
+    billing.finish(quotaReservation,true);
     sendJson(response, 200, result);
   } catch (error) {
+    billing.finish(quotaReservation,false);
     sendJson(response, error.status || (error instanceof SyntaxError ? 400 : 500), { ok: false, jobs: [], error: error.status ? error.message : "Job search failed. Please check the selected locations and try again." });
   }
 }
@@ -449,7 +457,7 @@ async function handleJobFit(request, response) {
 function serveStatic(request, response) {
   const requestUrl = new URL(request.url, `http://${request.headers.host}`);
   const rawPath = requestUrl.pathname === "/" ? "/index.html" : requestUrl.pathname;
-  if (!["/index.html", "/launch.js", "/styles.css", "/app.js", "/portal.js", "/location-selectors.js", "/role-options.js", "/job-description.js", "/fit-meter.js", "/experience-options.js", "/job-pagination.js", "/job-library.js", "/company-preferences.js", "/safe-links.js", "/lucide.min.js", "/pdf.min.js", "/pdf.worker.min.js", "/mammoth.browser.min.js"].includes(rawPath)) {
+  if (!["/index.html", "/launch.js", "/styles.css", "/app.js", "/portal.js", "/business-admin-ui.js", "/location-selectors.js", "/role-options.js", "/job-description.js", "/fit-meter.js", "/experience-options.js", "/job-pagination.js", "/job-library.js", "/company-preferences.js", "/safe-links.js", "/lucide.min.js", "/pdf.min.js", "/pdf.worker.min.js", "/mammoth.browser.min.js"].includes(rawPath)) {
     response.writeHead(404);
     response.end("Not found");
     return;
@@ -472,8 +480,9 @@ function serveStatic(request, response) {
 }
 
 const accounts = createAccounts({
-  directory: config.dataDir, sendJson, readJsonBody
+  directory: config.dataDir, sendJson, readJsonBody, cancelCustomerBilling:id=>billing.cancelForRemoval(id)
 });
+const billing=createBilling({directory:config.dataDir});
 const backups = createBackupManager({directory:config.backupDir,retention:config.backupRetention,intervalHours:config.backupHours,
   backupDatabase:file=>accounts.backup(file),onError:()=>console.error("Database backup failed. Check persistent storage and backup permissions.")});
 const allowRequest = createRateLimiter();
@@ -500,7 +509,11 @@ const server = http.createServer((request, response) => {
     return;
   }
   if (requestUrl.pathname === "/healthz" && request.method === "GET") {sendJson(response,200,{ok:true});return;}
-  if (requestUrl.pathname.startsWith("/api/auth/") || requestUrl.pathname.startsWith("/api/customers") || requestUrl.pathname.startsWith("/api/employees")) {
+  if(requestUrl.pathname==="/api/billing/webhook" && request.method==="POST") {
+    if(!allowRequest(`billing-webhook:${request.socket.remoteAddress}`,300,60000)){response.setHeader("Retry-After","60");sendJson(response,429,{ok:false,error:"Webhook rate limit reached."});return;}
+    billing.webhook(request,response,sendJson);return;
+  }
+  if (requestUrl.pathname.startsWith("/api/auth/") || requestUrl.pathname.startsWith("/api/business/") || requestUrl.pathname.startsWith("/api/customers") || requestUrl.pathname.startsWith("/api/employees") || requestUrl.pathname.startsWith("/api/owner/accounts")) {
     accounts.route(request, response, requestUrl.pathname);
     return;
   }
@@ -526,9 +539,28 @@ const server = http.createServer((request, response) => {
       response.once("close", () => activeRequests.delete(key));
     }
   }
+  if(requestUrl.pathname==="/api/owner/statistics") {
+    if(request.method!=="GET"){sendJson(response,405,{ok:false,error:"Method not allowed."});return;}
+    try {sendJson(response,200,accounts.ownerStatistics(request));}
+    catch(error){sendJson(response,error.status || 500,{ok:false,error:error.status?error.message:"Statistics could not be loaded."});}
+    return;
+  }
   if (requestUrl.pathname === "/api/job-fit" && request.method === "POST") {
     handleJobFit(request, response);
     return;
+  }
+  if(requestUrl.pathname.startsWith("/api/billing")) {
+    const user=accounts.currentUser(request);
+    const key=`billing:${user.id}`;
+    if(!allowRequest(key,20,600000)){sendJson(response,429,{ok:false,error:"Please wait before another billing request."});return;}
+    (async()=>{
+      try {
+        if(requestUrl.pathname==="/api/billing" && request.method==="GET")return sendJson(response,200,billing.status(user));
+        if(requestUrl.pathname==="/api/billing/checkout" && request.method==="POST")return sendJson(response,200,await billing.checkout(user,(await readJsonBody(request)).plan));
+        if(requestUrl.pathname==="/api/billing/cancel" && request.method==="POST")return sendJson(response,200,await billing.cancel(user));
+        sendJson(response,404,{ok:false,error:"Billing route not found."});
+      }catch(error){sendJson(response,error.status || 500,{ok:false,error:error.status?error.message:"Billing request failed."});}
+    })();return;
   }
   if (requestUrl.pathname === "/api/ollama-models" && request.method === "GET") {
     handleOllamaModels(response);

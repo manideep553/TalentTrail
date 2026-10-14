@@ -1,0 +1,111 @@
+const test=require("node:test");
+const assert=require("node:assert/strict");
+const fs=require("node:fs");
+const os=require("node:os");
+const path=require("node:path");
+const {DatabaseSync}=require("node:sqlite");
+const {createHmac}=require("node:crypto");
+const {createBilling,indiaDay}=require("./billing");
+function fixture(t) {
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),"talenttrail-billing-"));
+  const db=new DatabaseSync(path.join(directory,"accounts.sqlite"));
+  db.exec("CREATE TABLE users(id TEXT PRIMARY KEY);INSERT INTO users VALUES('one'),('two')");db.close();
+  const env={RAZORPAY_KEY_ID:"rzp_test_fixture",RAZORPAY_KEY_SECRET:"fixture-secret",RAZORPAY_WEBHOOK_SECRET:"webhook-secret",RAZORPAY_PLAN_STARTER:"plan_starter",RAZORPAY_PLAN_PLUS:"plan_plus"};
+  let time=Date.parse("2026-10-14T12:00:00Z"),counter=0;
+  const requests=[];
+  const options={directory,env,now:()=>time,fetchImpl:async(url,options)=>{
+    requests.push({url,options});
+    if(url.includes("/plans/")){const id=url.split("/").at(-1);return Response.json({id,period:"monthly",interval:1,item:{currency:"INR",amount:id==="plan_starter"?10000:50000}});}
+    if(url.endsWith("/cancel"))return Response.json({id:url.split("/").at(-2),status:"cancelled"});
+    const body=JSON.parse(options.body);
+    return Response.json({id:`sub_test${++counter}`,plan_id:body.plan_id,status:"created",short_url:`https://rzp.io/rzp/test${counter}`});
+  }};
+  let billing=createBilling(options);
+  const one={id:"one",role:"customer"},two={id:"two",role:"customer"};
+  const send=event=>{const raw=Buffer.from(JSON.stringify(event));return billing.processWebhook(raw,createHmac("sha256",env.RAZORPAY_WEBHOOK_SECRET).update(raw).digest("hex"));};
+  const charged=(user,payment="pay_one",end=time+86400000)=>{const subscription=billing.status(user).subscription;return {event:"subscription.charged",payload:{subscription:{entity:{id:subscription.id,plan_id:subscription.planKey==="starter"?"plan_starter":"plan_plus",quantity:1,current_start:Math.floor(time/1000)-60,current_end:Math.floor(end/1000)}},payment:{entity:{id:payment,status:"captured",currency:"INR",amount:subscription.planKey==="starter"?10000:50000}}}};};
+  t.after(()=>{billing.close();fs.rmSync(directory,{recursive:true,force:true});});
+  return {get billing(){return billing;},one,two,send,charged,requests,env,setTime:value=>time=value,restart:()=>{billing.close();billing=createBilling(options);}};
+}
+test("account removal cancels pending and paid mandates immediately and refuses unavailable billing",async t=>{
+  const f=fixture(t);
+  await f.billing.cancelForRemoval(f.one.id);
+  await f.billing.checkout(f.one,"starter");
+  f.env.RAZORPAY_KEY_SECRET="";
+  await assert.rejects(f.billing.cancelForRemoval(f.one.id),{status:503});
+  assert.equal(f.billing.status(f.one).subscription.status,"created");
+  f.env.RAZORPAY_KEY_SECRET="fixture-secret";
+  await f.billing.cancelForRemoval(f.one.id);
+  assert.equal(JSON.parse(f.requests.at(-1).options.body).cancel_at_cycle_end,0);
+  assert.equal(f.billing.status(f.one).subscription.status,"cancelled");
+  const count=f.requests.length;
+  await f.billing.cancelForRemoval(f.one.id);assert.equal(f.requests.length,count);
+});
+test("customer plans activate only on valid captured charges, not browser claims or authorization",async t=>{
+  const f=fixture(t),b=f.billing;
+  assert.equal(b.status(f.one).active,false);
+  assert.throws(()=>b.reserve(f.one),{status:402});
+  await assert.rejects(b.checkout({id:"one",role:"business"},"starter"),{status:403});
+  await b.checkout(f.one,"starter");
+  assert.equal(f.requests[0].options.redirect,"error");
+  assert.ok(f.requests[0].options.headers.Authorization.startsWith("Basic "));
+  const event=f.charged(f.one);
+  assert.throws(()=>b.processWebhook(Buffer.from(JSON.stringify(event)),"0".repeat(64)),{status:400});
+  f.send({...event,event:"subscription.authenticated"});
+  assert.equal(b.status(f.one).active,false);
+  event.payload.payment.entity.amount=1;
+  assert.throws(()=>f.send(event),{status:400});
+  event.payload.payment.entity.amount=10000;f.send(event);
+  assert.equal(b.status(f.one).active,true);
+  assert.equal(b.status(f.one).usage.limit,2);
+  assert.equal(b.status(f.two).active,false);
+  await assert.rejects(b.checkout(f.one,"plus"),{status:409});
+});
+test("daily quota is atomic, persistent, idempotently refundable and resets at midnight IST",async t=>{
+  const f=fixture(t),b=f.billing;
+  await b.checkout(f.one,"starter");f.send(f.charged(f.one));
+  const first=b.reserve(f.one),second=b.reserve(f.one);
+  assert.throws(()=>b.reserve(f.one),{status:429});
+  b.finish(first,false);b.finish(first,false);
+  assert.equal(b.status(f.one).usage.used,1);
+  const retry=b.reserve(f.one);b.finish(retry,true);b.finish(retry,false);b.finish(second,true);
+  f.restart();assert.equal(f.billing.status(f.one).usage.used,2);
+  assert.equal(indiaDay(Date.parse("2026-10-14T18:29:59Z")),"2026-10-14");
+  f.setTime(Date.parse("2026-10-14T18:30:00Z"));
+  assert.equal(f.billing.status(f.one).usage.used,0);
+  assert.ok(f.billing.reserve(f.one));
+  assert.equal(f.billing.reserve({id:"other",role:"business"}),null);
+});
+test("Plus grants twelve searches and duplicate/out-of-order payments do not extend access",async t=>{
+  const f=fixture(t),b=f.billing;
+  await b.checkout(f.one,"plus");const event=f.charged(f.one);f.send(event);
+  const until=b.status(f.one).subscription.paidUntil;
+  for(let i=0;i<12;i++)b.finish(b.reserve(f.one),true);
+  assert.throws(()=>b.reserve(f.one),{status:429});
+  f.send(event);assert.equal(b.status(f.one).subscription.paidUntil,until);
+  const older=f.charged(f.one,"pay_older",until-1000);f.send(older);
+  assert.equal(b.status(f.one).subscription.paidUntil,until);
+  f.send({event:"payment.refunded",payload:{payment:{entity:{id:"pay_one",refund_status:"full"}}}});
+  assert.equal(b.status(f.one).active,false);
+  f.send({...event,created_at:123});assert.equal(b.status(f.one).active,false);
+});
+test("cancellation stops renewal without removing paid access and pending checkout is reused",async t=>{
+  const f=fixture(t),b=f.billing;
+  const checkout=await b.checkout(f.one,"starter");
+  assert.deepEqual(await b.checkout(f.one,"starter"),checkout);
+  assert.equal(f.requests.filter(request=>request.url.endsWith("/subscriptions")).length,1);
+  await assert.rejects(b.checkout(f.one,"plus"),{status:409});
+  f.send(f.charged(f.one));
+  await b.cancel(f.one);
+  assert.equal(b.status(f.one).active,true);
+  assert.equal(b.status(f.one).subscription.status,"cancel_scheduled");
+  const count=f.requests.length;await b.cancel(f.one);assert.equal(f.requests.length,count);
+  f.setTime(b.status(f.one).subscription.paidUntil+1);
+  assert.throws(()=>b.reserve(f.one),{status:402});
+});
+test("refund/dispute received before charge prevents later activation",async t=>{
+  const f=fixture(t),b=f.billing;
+  await b.checkout(f.one,"starter");
+  f.send({event:"payment.dispute.created",payload:{dispute:{entity:{payment_id:"pay_disputed"}}}});
+  f.send(f.charged(f.one,"pay_disputed"));assert.equal(b.status(f.one).active,false);
+});

@@ -10,7 +10,7 @@
   <body>
     <header class="app-header">
       <a class="brand" href="/" aria-label="TalentTrail home"><span class="brand-symbol"><i data-lucide="layers-2"></i></span><span>Talent<span class="brand-light">Trail</span></span></a>
-      <div id="accountControls" class="account-controls" hidden><span id="accountName"></span><span id="accountRole" class="account-role"></span><button id="teamAccountsBtn" class="icon-button" title="Employee accounts" aria-label="Employee accounts" hidden><i data-lucide="users-round"></i></button><button id="logoutBtn" class="icon-button" title="Sign out" aria-label="Sign out"><i data-lucide="log-out"></i></button></div>
+      <div id="accountControls" class="account-controls" hidden><span id="accountName"></span><span id="accountRole" class="account-role"></span><button id="ownerStatsBtn" class="icon-button" title="Owner statistics" aria-label="Owner statistics" hidden><i data-lucide="chart-no-axes-combined"></i></button><button id="billingBtn" class="icon-button" title="Plans & billing" aria-label="Plans and billing" hidden><i data-lucide="wallet"></i></button><button id="teamAccountsBtn" class="icon-button" title="Employee accounts" aria-label="Employee accounts" hidden><i data-lucide="users-round"></i></button><button id="logoutBtn" class="icon-button" title="Sign out" aria-label="Sign out"><i data-lucide="log-out"></i></button></div>
     </header>
     <div id="sessionLoading" class="session-loading" role="status">Opening your workspace...</div>
     <main id="authView" class="auth-view" hidden>
@@ -32,22 +32,44 @@
       <p class="auth-switch"><span id="authSwitchLabel">New to TalentTrail?</span><button id="authModeBtn" class="plain-button" type="button">Create account</button></p>
     </main>
     <main id="businessView" class="app-shell" hidden>
+      <button id="businessAdminBtn" class="plain-button back-button" type="button" hidden><i data-lucide="layout-dashboard"></i>Admin operations</button>
       <div class="page-heading"><div><p class="eyebrow">BUSINESS WORKSPACE</p><h1>Your customers</h1></div><button id="addCustomerBtn" class="primary"><i data-lucide="plus"></i>Add customer</button></div>
-      <div class="directory-tools"><label class="directory-search"><i data-lucide="search"></i><input id="customerSearch" type="search" placeholder="Search name, email, or region" aria-label="Search customers"></label><span id="customerCount"></span></div>
+      <div class="directory-tools"><label class="directory-search"><i data-lucide="search"></i><input id="customerSearch" type="search" placeholder="Search name, email, phone, or region" aria-label="Search customers"></label><span id="customerCount"></span></div>
       <div id="businessProgress" class="business-progress" aria-label="Customer progress totals"></div>
       <p id="directoryError" class="form-error" role="alert" hidden></p>
       <div class="directory-table-wrap"><table class="directory-table"><thead><tr><th scope="col">Customer</th><th scope="col">Region</th><th scope="col">Progress</th><th scope="col">Latest Applications</th><th scope="col"><span class="sr-only">Action</span></th></tr></thead><tbody id="customerRows"></tbody></table></div>
       <div id="customerEmpty" class="job-empty" hidden><span class="empty-symbol"><i data-lucide="users-round"></i></span><h3 id="customerEmptyHeading">No customers yet</h3><p id="customerEmptyText">Your customer directory is empty.</p></div>
     </main>
+    <main id="businessAdminView" class="app-shell admin-operations" hidden>
+      <div class="page-heading"><div><p class="eyebrow">BUSINESS ADMIN</p><h1>Operations</h1><p id="adminUpdated" class="muted"></p></div><div class="admin-actions"><button id="adminCustomersBtn" class="secondary" type="button"><i data-lucide="users"></i>Customers</button><button id="adminRefreshBtn" class="icon-button" type="button" title="Refresh operations" aria-label="Refresh operations"><i data-lucide="refresh-cw"></i></button></div></div>
+      <nav class="admin-tabs" aria-label="Business operations"><button type="button" data-admin-tab="attention" aria-current="page">Customers &amp; follow-ups</button><button type="button" data-admin-tab="team">Workload &amp; usage</button><button type="button" data-admin-tab="import">Import customers</button></nav>
+      <p id="adminError" class="form-error" role="alert" hidden></p><p id="adminNotice" role="status" hidden></p>
+      <div id="adminMetrics" class="admin-metrics"></div>
+      <section id="adminAttentionPanel">
+        <div class="admin-toolbar"><label>Search customers<input id="adminCustomerSearch" type="search" placeholder="Name, email, or phone"></label><label>Attention<select id="adminAttentionFilter"><option value="attention">Needs attention</option><option value="all">All customers</option><option value="overdue">Overdue follow-ups</option><option value="stale">No recent work</option><option value="missing">Missing details</option><option value="unassigned">Unassigned</option></select></label><label>Assigned to<select id="adminEmployeeFilter"><option value="">All employees</option></select></label><button id="adminBulkBtn" class="secondary" type="button" disabled><i data-lucide="user-round-plus"></i>Assign selected <span id="adminSelectedCount">0</span></button></div>
+        <p class="muted admin-caption">No recent work: no recorded work in the last 7 days.</p>
+        <div class="admin-table-wrap"><table class="admin-table"><thead><tr><th><input id="adminSelectAll" type="checkbox" aria-label="Select all visible customers"></th><th>Customer</th><th>Assigned to</th><th>Needs attention</th><th>Last worked on</th><th>Marked submitted</th><th>Actions</th></tr></thead><tbody id="adminCustomerRows"></tbody></table></div>
+      </section>
+      <section id="adminTeamPanel" hidden><h2>Employee workload</h2><p class="muted admin-caption">Daily allowances reset at midnight India time. Each fresh fetched batch counts once; cached results and loaded pages are free. Blank means unlimited; 0 pauses fresh searches.</p><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Employee</th><th>Assigned</th><th>Need attention</th><th>Submitted this week</th><th>Fresh batches today</th><th>Cache hits today</th><th>Daily allowance</th></tr></thead><tbody id="adminEmployeeRows"></tbody></table></div><p id="adminUsageTotals" class="muted admin-caption"></p></section>
+      <section id="adminImportPanel" hidden><h2>Import customers</h2><form id="adminImportForm" class="admin-import-form"><label>Excel or CSV file<input id="adminImportFile" type="file" accept=".csv,.xlsx" required></label><p class="muted">Up to 500 customers, 400 KB. Required columns: Name, Email, Region. Optional: Phone. Excel uses the first worksheet. Include country codes for consistent phone matching.</p><button id="adminTemplateBtn" class="plain-button" type="button"><i data-lucide="download"></i>Download CSV template</button><fieldset><legend>Assign imported customers to</legend><div id="adminImportEmployees" class="assignment-employees"></div></fieldset><button id="adminPreviewBtn" class="secondary" type="submit"><i data-lucide="scan-line"></i>Preview import</button></form><div id="adminImportPreview" hidden><p id="adminImportCounts" role="status"></p><div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>Row</th><th>Name</th><th>Email</th><th>Phone</th><th>Result</th></tr></thead><tbody id="adminImportRows"></tbody></table></div><button id="adminCommitImportBtn" class="primary" type="button"><i data-lucide="upload"></i>Import valid customers</button></div></section>
+    </main>
+    <dialog id="adminBulkDialog" class="customer-dialog" aria-labelledby="adminBulkHeading"><div class="dialog-heading"><h2 id="adminBulkHeading">Assign customers</h2><button class="icon-button" type="button" data-admin-close="adminBulkDialog" title="Close" aria-label="Close"><i data-lucide="x"></i></button></div><form id="adminBulkForm" class="auth-form"><p id="adminBulkSummary"></p><label>Assignment change<select id="adminBulkMode"><option value="add">Add to existing assignments</option><option value="replace">Replace existing assignments</option></select></label><div id="adminBulkEmployees" class="assignment-employees"></div><p id="adminBulkError" class="form-error" role="alert" hidden></p><button class="primary" type="submit"><i data-lucide="check"></i>Save assignments</button></form></dialog>
+    <dialog id="adminFollowupDialog" class="customer-dialog" aria-labelledby="adminFollowupHeading"><div class="dialog-heading"><h2 id="adminFollowupHeading">Follow-ups</h2><button class="icon-button" type="button" data-admin-close="adminFollowupDialog" title="Close" aria-label="Close"><i data-lucide="x"></i></button></div><p id="adminFollowupCustomer"></p><div id="adminFollowupList"></div><form id="adminFollowupForm" class="auth-form"><label>Next action<textarea id="adminFollowupNote" maxlength="2000" required rows="3"></textarea></label><label>Due date &amp; time<input id="adminFollowupDue" type="datetime-local" required></label><label>Responsible person<select id="adminFollowupOwner"></select></label><p id="adminFollowupError" class="form-error" role="alert" hidden></p><button class="primary" type="submit"><i data-lucide="plus"></i>Add follow-up</button></form></dialog>
+    <dialog id="adminReportDialog" class="customer-dialog admin-report-dialog" aria-labelledby="adminReportHeading"><div class="dialog-heading"><h2 id="adminReportHeading">Weekly progress</h2><button class="icon-button" type="button" data-admin-close="adminReportDialog" title="Close" aria-label="Close"><i data-lucide="x"></i></button></div><form id="adminReportForm" class="admin-toolbar"><label>Week starting (India time)<input id="adminReportWeek" type="date"></label><button class="secondary" type="submit"><i data-lucide="refresh-cw"></i>Generate</button><button id="adminReportDownload" class="icon-button" type="button" title="Download report" aria-label="Download report" disabled><i data-lucide="download"></i></button></form><p id="adminReportError" class="form-error" role="alert" hidden></p><div id="adminReportContent"></div></dialog>
     <dialog id="customerDialog" class="customer-dialog" aria-labelledby="customerDialogHeading">
       <div class="dialog-heading"><h2 id="customerDialogHeading">Add customer</h2><button id="closeCustomerDialog" class="icon-button" type="button" title="Close" aria-label="Close"><i data-lucide="x"></i></button></div>
       <form id="customerForm" class="auth-form">
         <label>Full name<input id="newCustomerName" required maxlength="200" autocomplete="off"></label>
         <label>Email<input id="newCustomerEmail" type="email" required maxlength="254" autocomplete="off"></label>
+        <label>Phone number<input id="newCustomerMobile" type="tel" maxlength="100" autocomplete="tel" placeholder="+91 98765 43210"></label>
         <label>Region<input id="newCustomerRegion" required maxlength="200" placeholder="Bengaluru, India"></label>
         <p id="customerFormError" class="form-error" role="alert" hidden></p>
         <button id="createCustomerSubmit" class="primary" type="submit"><i data-lucide="plus"></i>Create customer</button>
       </form>
+    </dialog>
+    <dialog id="assignmentDialog" class="customer-dialog" aria-labelledby="assignmentHeading">
+      <div class="dialog-heading"><h2 id="assignmentHeading">Assign employees</h2><button id="closeAssignmentDialog" class="icon-button" type="button" title="Close assignments" aria-label="Close assignments"><i data-lucide="x"></i></button></div>
+      <p id="assignmentCustomerName"></p><form id="assignmentForm" class="auth-form"><div id="assignmentEmployees" class="assignment-employees"></div><p id="assignmentError" class="form-error" role="alert" hidden></p><button id="saveAssignmentsBtn" class="primary" type="submit"><i data-lucide="check"></i>Save assignments</button></form>
     </dialog>
     <main id="teamView" class="app-shell" hidden>
       <button id="teamBackBtn" class="plain-button back-button" type="button"><i data-lucide="arrow-left"></i>Customers</button>
@@ -56,6 +78,38 @@
       <div id="employeeList" class="employee-list" role="list" aria-label="Employee accounts"></div>
       <p id="employeeEmpty" class="muted" hidden>No employee accounts yet.</p>
     </main>
+    <main id="ownerView" class="app-shell owner-dashboard" hidden>
+      <button id="ownerBackBtn" class="plain-button back-button" type="button"><i data-lucide="arrow-left"></i>Workspace</button>
+      <div class="page-heading"><div><p class="eyebrow">PLATFORM OWNER</p><h1>Statistics</h1><p id="ownerUpdated" class="muted"></p></div><button id="refreshOwnerBtn" class="icon-button" type="button" title="Refresh statistics" aria-label="Refresh statistics"><i data-lucide="refresh-cw"></i></button></div>
+      <p id="ownerError" class="form-error" role="alert" hidden></p>
+      <button id="ownerDirectoryBtn" class="secondary" type="button"><i data-lucide="contact-round"></i>Account directory</button>
+      <div id="ownerStatistics" aria-live="polite"></div>
+    </main>
+    <main id="ownerAccountsView" class="app-shell" hidden>
+      <button id="ownerAccountsBackBtn" class="plain-button back-button" type="button"><i data-lucide="arrow-left"></i>Statistics</button>
+      <div class="page-heading"><div><p class="eyebrow">PLATFORM OWNER</p><h1>Account directory</h1></div><button id="refreshOwnerAccountsBtn" class="icon-button" type="button" title="Refresh accounts" aria-label="Refresh accounts"><i data-lucide="refresh-cw"></i></button></div>
+      <form id="ownerAccountSearchForm" class="owner-account-search"><label>Directory<select id="ownerDirectoryScope"><option value="accounts">Login accounts</option><option value="profiles">Customer profiles</option></select></label><label>Search<input id="ownerAccountSearch" type="search" placeholder="Name, email, or business email" maxlength="200"></label><button class="icon-button" type="submit" title="Search accounts" aria-label="Search accounts"><i data-lucide="search"></i></button></form>
+      <p id="ownerAccountsError" class="form-error" role="alert" hidden></p>
+      <p id="ownerAccountsCount" class="muted"></p>
+      <p id="ownerProfileNote" class="muted owner-note" hidden>Profiles may not have a login. Revoke login access from Login accounts; customer records are retained.</p>
+      <div class="owner-account-table"><table><thead><tr><th scope="col">Account</th><th scope="col">Type</th><th scope="col">Business</th><th scope="col">Status</th><th scope="col">Action</th></tr></thead><tbody id="ownerAccountRows"></tbody></table></div>
+      <nav class="owner-account-paging" aria-label="Account directory pages"><button id="ownerAccountsPrev" class="icon-button" type="button" title="Previous accounts page" aria-label="Previous accounts page"><i data-lucide="chevron-left"></i></button><span id="ownerAccountsPage"></span><button id="ownerAccountsNext" class="icon-button" type="button" title="Next accounts page" aria-label="Next accounts page"><i data-lucide="chevron-right"></i></button></nav>
+      <section class="owner-section"><h2>Recent account changes</h2><div id="ownerAccountHistory" class="owner-account-history"></div></section>
+    </main>
+    <dialog id="ownerAccountDialog" class="customer-dialog" aria-labelledby="ownerAccountDialogHeading">
+      <h2 id="ownerAccountDialogHeading">Remove account?</h2><p id="ownerAccountTarget"></p><p id="ownerAccountWarning"></p>
+      <form id="ownerAccountActionForm" class="auth-form"><label>Your owner password<input id="ownerActionPassword" type="password" autocomplete="current-password" required maxlength="128"></label><div class="employee-dialog-actions"><button id="cancelOwnerAccountAction" class="secondary" type="button">Cancel</button><button id="confirmOwnerAccountAction" class="primary" type="submit">Remove account</button></div><p id="ownerActionError" class="form-error" role="alert" hidden></p></form>
+    </dialog>
+    <main id="billingView" class="app-shell" hidden>
+      <button id="billingBackBtn" class="plain-button back-button" type="button"><i data-lucide="arrow-left"></i>Career workspace</button>
+      <div class="page-heading"><div><p class="eyebrow">CUSTOMER SUBSCRIPTION</p><h1>Plans &amp; billing</h1></div><button id="refreshBillingBtn" class="icon-button" type="button" title="Refresh billing" aria-label="Refresh billing"><i data-lucide="refresh-cw"></i></button></div>
+      <p id="billingError" class="form-error" role="alert" hidden></p>
+      <section class="billing-overview" aria-label="Current subscription"><h2 id="billingStatus">Loading subscription...</h2><p id="billingUsage"></p><p id="billingExpiry"></p><p id="billingNotice" class="muted"></p><a id="continuePayment" class="text-link" target="_blank" rel="noopener noreferrer" hidden>Continue on Razorpay <i data-lucide="arrow-up-right"></i></a><button id="cancelBillingBtn" class="plain-button" type="button" hidden>Cancel subscription</button></section>
+      <div id="billingPlans" class="billing-plans"></div>
+      <p class="billing-terms">INR monthly subscription, up to 12 monthly payments. Cancel future renewals at any time; paid access continues until expiry. Cancellation does not issue a refund.</p>
+      <p class="billing-terms">Daily limits reset at midnight India time. New searches and additional fetched batches count; browsing loaded pages does not.</p>
+    </main>
+    <dialog id="cancelBillingDialog" class="customer-dialog" aria-labelledby="cancelBillingHeading"><h2 id="cancelBillingHeading">Cancel subscription?</h2><p>Future renewals will stop. Existing paid access continues until expiry.</p><div class="employee-dialog-actions"><button id="keepBillingBtn" class="secondary" type="button">Keep subscription</button><button id="confirmCancelBillingBtn" class="primary" type="button">Confirm cancellation</button></div><p id="cancelBillingError" class="form-error" role="alert" hidden></p></dialog>
     <dialog id="employeeDialog" class="customer-dialog" aria-labelledby="employeeDialogHeading">
       <div class="dialog-heading"><h2 id="employeeDialogHeading">Add employee</h2><button id="closeEmployeeDialog" class="icon-button" type="button" title="Close" aria-label="Close employee dialog"><i data-lucide="x"></i></button></div>
       <form id="employeeForm" class="auth-form">
@@ -317,6 +371,7 @@
     <script src="./job-pagination.js"></script>
     <script src="./job-library.js"></script>
     <script src="./app.js"></script>
+    <script src="./business-admin-ui.js"></script>
     <script src="./portal.js"></script>
   </body>
 </html>

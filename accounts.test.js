@@ -6,6 +6,60 @@ const { join } = require("node:path");
 const { Readable } = require("node:stream");
 const { createAccounts } = require("./accounts");
 
+test("customer assignments restrict employee access and duplicate applications preserve the original actor",async()=>{
+  const directory=mkdtempSync(join(tmpdir(),"customer-assignments-"));
+  const options={directory,sendJson(response,status,data){response.status=status;response.data=data;},async readJsonBody(request){let body="";for await(const chunk of request)body+=chunk;return JSON.parse(body);}};
+  let accounts=createAccounts(options);const tokens=new Map();
+  async function call(url,method="GET",body={},cookie="",csrf=true){
+    const request=Readable.from([JSON.stringify(body)]);Object.assign(request,{method,headers:{host:"localhost:4173",cookie,"x-csrf-token":csrf?tokens.get(cookie)||"":""},socket:{remoteAddress:"127.0.0.1"}});
+    const response={headers:{},setHeader(key,value){this.headers[key]=value;}};await accounts.route(request,response,url);response.cookie=response.headers["Set-Cookie"]?.split(";")[0];if(response.cookie)tokens.set(response.cookie,response.data.csrfToken);return response;
+  }
+  try {
+    const register=email=>call("/api/auth/register","POST",{name:email,email,role:"business",password:"test-password-123"});
+    const admin=await register("admin@example.test"),other=await register("other@example.test");
+    const employee=async(name,owner)=>{
+      const result=await call("/api/employees","POST",{name,email:`${name}@example.test`,password:"test-password-123"},owner.cookie);
+      const login=await call("/api/auth/login","POST",{email:`${name}@example.test`,password:"test-password-123",role:"business"});return {id:result.data.employee.id,cookie:login.cookie};
+    };
+    const one=await employee("One",admin),two=await employee("Two",admin),foreign=await employee("Foreign",other);
+    const customer=(await call("/api/customers","POST",{name:"Candidate",email:"candidate@example.test",region:"India",mobile:"+91 98765 43210"},admin.cookie)).data.customer;
+    assert.equal(customer.mobile,"+91 98765 43210");assert.equal(customer.profile.mobile,customer.mobile);
+    assert.equal((await call("/api/customers","POST",{name:"Invalid",email:"invalid@example.test",region:"India",mobile:123},admin.cookie)).status,400);
+    const path=`/api/customers/${customer.id}`;
+    assert.equal((await call("/api/customers","GET",{},one.cookie)).data.customers.length,0);
+    for(const suffix of ["","/jobs","/activity","/applications","/resume-versions"])assert.equal((await call(path+suffix,"GET",{},one.cookie)).status,404);
+    assert.equal((await call(path+"/assignments","PUT",{employeeIds:[one.id]},one.cookie)).status,403);
+    assert.equal((await call(path+"/assignments","PUT",{employeeIds:[one.id]},admin.cookie,false)).status,403);
+    assert.equal((await call(path+"/assignments","PUT",{employeeIds:[foreign.id]},admin.cookie)).status,400);
+    assert.equal((await call(path+"/assignments","PUT",{employeeIds:[one.id,two.id]},admin.cookie)).status,200);
+    assert.equal((await call("/api/customers","GET",{},one.cookie)).data.customers.length,1);
+    const job={title:"Engineer",company:"Example",url:"https://example.test/jobs/123"};
+    const first=await call(path+"/jobs","PUT",{job,status:"applied",appliedBy:"spoofed",appliedName:"Spoofed"},one.cookie);
+    assert.equal(first.status,200);assert.equal(first.data.record.appliedBy,one.id);assert.equal(first.data.record.appliedName,"One");
+    const again=await call(path+"/jobs","PUT",{job,status:"applied"},two.cookie);
+    assert.equal(again.status,409);assert.match(again.data.error,/Already applied by One/);
+    assert.equal((await call(path+"/jobs","PUT",{job,status:"opened"},two.cookie)).status,409);
+    await call(path+"/applications","POST",job,two.cookie);
+    const record=(await call(path+"/jobs","GET",{},admin.cookie)).data.records[0];
+    assert.equal(record.appliedBy,one.id);assert.equal(record.appliedAt,first.data.record.appliedAt);
+    const otherCustomer=(await call("/api/customers","POST",{name:"Other Candidate",email:"another@example.test",region:"India"},admin.cookie)).data.customer;
+    assert.equal((await call(`/api/customers/${otherCustomer.id}/jobs`,"PUT",{job,status:"applied"},admin.cookie)).status,200);
+    assert.equal((await call(path+"/jobs","PUT",{job,status:"opened"},admin.cookie)).status,200);
+    const race=await Promise.all([call(path+"/jobs","PUT",{job,status:"applied"},one.cookie),call(path+"/jobs","PUT",{job,status:"applied"},two.cookie)]);
+    assert.deepEqual(race.map(result=>result.status).sort(),[200,409]);
+    accounts.close();accounts=createAccounts(options);
+    assert.equal((await call(path,"GET",{},one.cookie)).status,200);
+    assert.equal((await call(path,"GET",{},one.cookie)).data.customer.mobile,"+91 98765 43210");
+    assert.equal((await call(path+"/assignments","PUT",{employeeIds:[two.id]},admin.cookie)).status,200);
+    assert.equal((await call(path,"GET",{},one.cookie)).status,404);
+    assert.throws(()=>accounts.getCustomer({headers:{cookie:one.cookie}},customer.id),{status:404});
+    const made=await call("/api/customers","POST",{name:"Self-created",email:"self@example.test",region:"India"},one.cookie);
+    assert.equal(made.status,201);assert.equal(made.data.customer.assignments[0].id,one.id);
+    await call(`/api/employees/${two.id}`,"DELETE",{},admin.cookie);
+    assert.equal((await call(path+"/assignments","PUT",{employeeIds:[two.id]},admin.cookie)).status,400);
+  }finally{accounts.close();rmSync(directory,{recursive:true,force:true});}
+});
+
 test("business admins manage employees, employees share only their business, and revocation preserves attribution", async () => {
   const directory=mkdtempSync(join(tmpdir(),"business-employees-"));
   const options={directory,sendJson(response,status,data){response.status=status;response.data=data;},async readJsonBody(request){let body="";for await(const chunk of request)body+=chunk;return JSON.parse(body);}};
@@ -197,16 +251,16 @@ test("accounts persist, enforce roles and isolate customer profiles and applicat
     assert.equal(activity[0].previousStatus,"opened");
     assert.equal(activity[0].status,"interview");
     assert.equal(activity[1].action,"posting_opened");
-    await saveJob({status:"applied",actorId:"spoofed",actorName:"Spoofed",actorEmail:"spoof@example.test"});
+    await saveJob({status:"offer",actorId:"spoofed",actorName:"Spoofed",actorEmail:"spoof@example.test"});
     activity=(await call(activityUrl,"GET",{},business.cookie)).data.activity;
     assert.equal(activity.length,3);
     assert.equal(activity[0].actorId,business.data.user.id);
     assert.equal(activity[0].actorName,business.data.user.name);
     assert.equal(activity[0].actorEmail,"business@example.test");
     assert.equal(activity[0].previousStatus,"interview");
-    assert.equal(activity[0].status,"applied");
+    assert.equal(activity[0].status,"offer");
     assert.ok(Number.isFinite(Date.parse(activity[0].createdAt)));
-    await saveJob({status:"applied"});
+    await saveJob({status:"offer"});
     assert.equal((await call(activityUrl,"GET",{},business.cookie)).data.activity.length,3);
     await saveJob({status:"interview"});
     const persistedActivity=(await call(activityUrl,"GET",{},business.cookie)).data.activity;

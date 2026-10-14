@@ -26,6 +26,7 @@
   const role = () => document.querySelector('input[name="accountType"]:checked').value;
   const draftKey = id => `resumeDraft:${user.id}:${id}:${activeCustomer?.resumeVersionId || "default"}`;
   const selectionKey = () => `resumeSelection:${user.id}`;
+  const adminOperations=window.createBusinessAdminUI({api,getUser:()=>user,showView,openCustomer,showDirectory,flushProfile});
 
   function stored(key) {
     try { return sessionStorage.getItem(key); } catch { return null; }
@@ -117,11 +118,12 @@
     return result;
   }
   function showView(id) {
-    for (const view of ["authView", "businessView", "workspaceView", "teamView"]) byId(view).hidden = view !== id;
+    for (const view of ["authView", "businessView", "businessAdminView", "workspaceView", "teamView", "billingView", "ownerView", "ownerAccountsView"]) byId(view).hidden = view !== id;
     byId("sessionLoading").hidden = true;
     window.scrollTo(0, 0);
   }
   function showSignedOut(clearDrafts = true) {
+    adminOperations.reset();
     stopAutosave();
     if (clearDrafts) try {
       for (const key of Object.keys(sessionStorage)) if (key.startsWith("resumeDraft:") || key.startsWith("resumeSelection:")) sessionStorage.removeItem(key);
@@ -137,8 +139,21 @@
     byId("businessActivity").replaceChildren();
     byId("businessActivitySection").hidden = true;
     byId("teamAccountsBtn").hidden = true;
+    byId("billingBtn").hidden = true;
+    byId("ownerStatsBtn").hidden = true;
+    byId("ownerStatistics").replaceChildren();
+    byId("ownerAccountRows").replaceChildren();
+    byId("ownerAccountHistory").replaceChildren();
+    byId("ownerActionPassword").value="";
+    pendingOwnerAccount=null;
+    if(byId("ownerAccountDialog").open)byId("ownerAccountDialog").close();
+    byId("billingPlans").replaceChildren();
+    if(byId("cancelBillingDialog").open)byId("cancelBillingDialog").close();
     byId("employeeList").replaceChildren();
     byId("employeePassword").value = "";
+    assignmentCustomer=null;
+    byId("assignmentEmployees").replaceChildren();
+    if(byId("assignmentDialog").open)byId("assignmentDialog").close();
     pendingEmployee = null;
     for (const id of ["employeeDialog", "deleteEmployeeDialog"]) if (byId(id).open) byId(id).close();
     byId("personalProgressTotals").replaceChildren();
@@ -165,7 +180,9 @@
   }
   function renderDirectory() {
     const search = byId("customerSearch").value.toLowerCase().trim();
-    const filtered = customers.filter(customer => [customer.name, customer.email, customer.region].join(" ").toLowerCase().includes(search));
+    const phoneSearch=/^[+\d\s().-]+$/.test(search)?search.replace(/\D/g,""):"";
+    const filtered = customers.filter(customer => [customer.name, customer.email, customer.mobile, customer.region].join(" ").toLowerCase().includes(search)
+      || Boolean(phoneSearch && String(customer.mobile || "").replace(/\D/g,"").includes(phoneSearch)));
     byId("customerCount").textContent = `${filtered.length} customer${filtered.length === 1 ? "" : "s"}`;
     const totals = filtered.reduce((sum, customer) => {
       for (const key of ["saved", "applied"]) sum[key] += customer.progress?.[key] || 0;
@@ -173,14 +190,14 @@
     }, { saved: 0, applied: 0 });
     byId("businessProgress").innerHTML = Object.entries(totals).map(([key, count]) => `<div><strong>${count}</strong><span>${{saved:"Saved jobs",applied:"Applied"}[key]}</span></div>`).join("");
     byId("customerRows").innerHTML = filtered.map(customer => `
-      <tr><td><div class="customer-identity"><span class="customer-avatar">${safe(customer.name.slice(0, 1).toUpperCase())}</span><div><strong>${safe(customer.name)}</strong><a class="customer-email" href="mailto:${encodeURIComponent(customer.email)}">${safe(customer.email)}</a></div></div></td>
-      <td><span class="region-label"><i data-lucide="map-pin"></i>${safe(customer.region)}</span></td>
+      <tr><td><div class="customer-identity"><span class="customer-avatar">${safe(customer.name.slice(0, 1).toUpperCase())}</span><div><strong>${safe(customer.name)}</strong><a class="customer-email" href="mailto:${encodeURIComponent(customer.email)}">${safe(customer.email)}</a>${customer.mobile?`<span class="customer-phone">${safe(customer.mobile)}</span>`:""}</div></div></td>
+      <td><span class="region-label"><i data-lucide="map-pin"></i>${safe(customer.region)}</span><p class="assignment-names">${(customer.assignments || []).map(person=>safe(person.name)).join(", ") || "Unassigned"}</p>${user?.isAdmin?`<button class="plain-button" type="button" data-assign-customer="${safe(customer.id)}" aria-label="Assign employees to ${safe(customer.name)}"><i data-lucide="user-round-plus"></i>Assign</button>`:""}</td>
       <td><div class="customer-progress">${["saved", "applied"].map(key => `<span>${safe({saved:"Saved",applied:"Applied"}[key])}<strong>${customer.progress?.[key] || 0}</strong></span>`).join("")}</div></td>
       <td><details class="customer-applications"><summary>${(customer.applications || []).length} recent</summary>${(customer.applications || []).map(item => `<div><a href="${safe(window.safeLinks.postingUrl(item.url) || '#')}" target="_blank" rel="noopener noreferrer">${safe(item.title)}</a><p>${safe(item.company)} · ${safe(item.status)}</p></div>`).join("") || '<p>No tracked applications</p>'}</details></td>
       <td><button class="secondary open-customer" data-customer-id="${safe(customer.id)}" aria-label="Open ${safe(customer.name)}"><span>Open profile</span><i data-lucide="arrow-up-right"></i></button></td></tr>`).join("");
     byId("customerEmpty").hidden = filtered.length > 0;
     byId("customerEmptyHeading").textContent = search ? "No matching customers" : "No customers yet";
-    byId("customerEmptyText").textContent = search ? "No customers match this name or region." : "Your customer directory is empty.";
+    byId("customerEmptyText").textContent = search ? "No customers match this search." : "Your customer directory is empty.";
     document.querySelectorAll("[data-customer-id]").forEach(button => {
       button.addEventListener("click", async () => {
         button.disabled = true;
@@ -189,8 +206,36 @@
         finally { button.disabled = false; }
       });
     });
+    byId("customerRows").querySelectorAll("[data-assign-customer]").forEach(button=>button.addEventListener("click",async()=>{
+      if(!user?.isAdmin)return;
+      assignmentCustomer=customers.find(customer=>customer.id===button.dataset.assignCustomer);
+      byId("assignmentCustomerName").textContent=assignmentCustomer.name;
+      byId("saveAssignmentsBtn").disabled=true;
+      byId("assignmentEmployees").textContent="Loading employees...";errorAt("assignmentError");byId("assignmentDialog").showModal();
+      const customerId=assignmentCustomer.id,accountId=user.id;
+      try {
+        const result=await api("/api/employees");
+        if(user?.id!==accountId || assignmentCustomer?.id!==customerId)return;
+        const employees=result.employees.filter(employee=>employee.active);
+        byId("assignmentEmployees").innerHTML=employees.length?employees.map(employee=>`<label><input type="checkbox" value="${safe(employee.id)}" ${assignmentCustomer.assignments?.some(person=>person.id===employee.id)?"checked":""}><span>${safe(employee.name)}<small>${safe(employee.email)}</small></span></label>`).join(""):"<p>No active employees.</p>";
+        byId("saveAssignmentsBtn").disabled=false;
+      }catch(error){errorAt("assignmentError",error.message);}
+    }));
     renderIcons();
   }
+  let assignmentCustomer=null;
+  byId("closeAssignmentDialog").addEventListener("click",()=>byId("assignmentDialog").close());
+  byId("assignmentDialog").addEventListener("close",()=>{assignmentCustomer=null;byId("assignmentEmployees").replaceChildren();});
+  byId("assignmentForm").addEventListener("submit",async event=>{
+    event.preventDefault();if(!assignmentCustomer || !user?.isAdmin)return;
+    byId("saveAssignmentsBtn").disabled=true;errorAt("assignmentError");
+    const id=assignmentCustomer.id,accountId=user.id;
+    try {
+      await api(`/api/customers/${id}/assignments`,{method:"PUT",body:JSON.stringify({employeeIds:[...byId("assignmentEmployees").querySelectorAll("input:checked")].map(input=>input.value)})});
+      if(user?.id!==accountId)return;
+      byId("assignmentDialog").close();await showDirectory();
+    }catch(error){errorAt("assignmentError",error.message);}finally{byId("saveAssignmentsBtn").disabled=false;}
+  });
   async function showDirectory() {
     const result = await api("/api/customers");
     customers = result.customers;
@@ -339,11 +384,15 @@
     byId("accountName").textContent = user.name;
     byId("accountRole").textContent = user.role === "business" ? user.isAdmin ? "Admin" : "Employee" : "Customer";
     byId("teamAccountsBtn").hidden = !user.isAdmin;
+    byId("businessAdminBtn").hidden = !user.isAdmin;
+    byId("billingBtn").hidden = user.role!=="customer";
+    byId("ownerStatsBtn").hidden = !user.isOwner;
     byId("accountControls").hidden = false;
     byId("authPassword").value = "";
     if (user.role === "business") {
       const selected = stored(selectionKey());
       if (customers.some(customer => customer.id === selected)) await openCustomer(selected);
+      else if(user.isAdmin)await adminOperations.show();
       else { renderDirectory(); showView("businessView"); }
     } else {
       await openCustomer(customers[0].id);
@@ -362,7 +411,9 @@
     async saveJobState(job, changes) {
       if (!activeCustomer) throw new Error("Select a customer first.");
       const id = activeCustomer.id;
-      const result = await api(`/api/customers/${id}/jobs`, { method:"PUT", body:JSON.stringify({ job:{...job,resumeVersionId:activeCustomer.resumeVersionId}, ...changes }) });
+      let result;
+      try {result = await api(`/api/customers/${id}/jobs`, { method:"PUT", body:JSON.stringify({ job:{...job,resumeVersionId:activeCustomer.resumeVersionId}, ...changes }) });}
+      catch(error){if(error.status===409 && activeCustomer?.id===id)await loadHistory(id).catch(()=>{});throw error;}
       if (activeCustomer?.id === id && Object.keys(changes).some(key => key !== "viewed")) {
         try { await loadHistory(id); } catch (error) { showToast(`Job saved. Could not refresh activity: ${error.message}`); }
       }
@@ -377,6 +428,119 @@
       } catch (error) { showToast(`Posting opened. Activity was not saved: ${error.message}`); }
     }
   };
+  let ownerAccountPage=1,pendingOwnerAccount=null,ownerDirectoryRequest=0;
+  async function loadOwnerAccounts() {
+    if(!user?.isOwner)return;
+    const accountId=user.id,requestId=++ownerDirectoryRequest;
+    const profiles=byId("ownerDirectoryScope").value==="profiles";
+    const result=await api(`/api/owner/accounts?${new URLSearchParams({q:byId("ownerAccountSearch").value,page:String(ownerAccountPage),view:profiles?"profiles":"accounts"})}`);
+    if(!user?.isOwner || user.id!==accountId || requestId!==ownerDirectoryRequest)return;
+    byId("ownerAccountsCount").textContent=`${result.total} ${profiles?"customer profiles":"login accounts"}`;
+    byId("ownerProfileNote").hidden=!profiles;
+    byId("ownerAccountsPage").textContent=`Page ${result.page} of ${Math.max(1,Math.ceil(result.total/result.pageSize))}`;
+    byId("ownerAccountsPrev").disabled=result.page<=1;
+    byId("ownerAccountsNext").disabled=result.page*result.pageSize>=result.total;
+    const kind=account=>account.kind==="profile"?"Customer profile":account.kind==="employee"?"Business employee":account.kind==="business"?"Business admin":"Customer";
+    byId("ownerAccountRows").innerHTML=result.accounts.length?result.accounts.map(account=>`<tr><td><strong>${safe(account.name)}</strong><span>${safe(account.email)}</span>${account.isOwner?"<small>Platform owner</small>":""}</td><td>${kind(account)}</td><td>${account.businessEmail?`<span>${safe(account.businessName)}</span><span>${safe(account.businessEmail)}</span>`:account.kind==="business"?`${account.employees} active employees`:"-"}</td><td>${account.active?"Active":"Removed"}</td><td>${account.canRemove || account.canRestore?`<button class="icon-button" type="button" data-owner-account="${safe(account.id)}" title="${account.active?"Remove":"Restore"} ${safe(account.email)}" aria-label="${account.active?"Remove":"Restore"} ${safe(account.email)}"><i data-lucide="${account.active?"user-x":"rotate-ccw"}"></i></button>`:"-"}</td></tr>`).join(""):"<tr><td colspan=\"5\">No accounts found.</td></tr>";
+    byId("ownerAccountRows").querySelectorAll("[data-owner-account]").forEach(button=>button.addEventListener("click",()=>{
+      pendingOwnerAccount=result.accounts.find(account=>account.id===button.dataset.ownerAccount);
+      const removing=pendingOwnerAccount.active;
+      byId("ownerAccountDialogHeading").textContent=removing?"Remove account?":"Restore account?";
+      byId("ownerAccountTarget").textContent=`${pendingOwnerAccount.name} · ${pendingOwnerAccount.email}`;
+      byId("ownerAccountWarning").textContent=removing?`Access and active sessions will be revoked.${pendingOwnerAccount.kind==="business"?` All ${pendingOwnerAccount.employees} active employees will also lose access.`:""}${pendingOwnerAccount.kind==="customer"?" Any unresolved Razorpay subscription will be cancelled first. No refund is issued.":""} Records and history are retained.`:"Login access will be restored. Employee accounts must be restored individually. Cancelled subscriptions will not restart.";
+      byId("confirmOwnerAccountAction").textContent=removing?"Remove account":"Restore account";
+      byId("ownerActionPassword").value="";errorAt("ownerActionError");byId("ownerAccountDialog").showModal();
+    }));
+    byId("ownerAccountHistory").innerHTML=result.history.length?result.history.map(item=>`<p><strong>${safe(item.actor_email)}</strong> ${safe(item.action)} ${safe(item.target_email)} · ${item.affected} account(s)<time>${safe(new Date(item.created_at).toLocaleString("en-IN",{timeZone:"Asia/Kolkata"}))} IST</time></p>`).join(""):"<p class=\"muted\">No account changes recorded.</p>";
+    renderIcons();
+  }
+  async function refreshOwnerAccounts() {
+    try{errorAt("ownerAccountsError");await loadOwnerAccounts();}catch(error){errorAt("ownerAccountsError",error.message);}
+  }
+  byId("ownerDirectoryBtn").addEventListener("click",()=>{if(!user?.isOwner)return;showView("ownerAccountsView");refreshOwnerAccounts();});
+  byId("ownerAccountsBackBtn").addEventListener("click",()=>{showView("ownerView");loadOwnerStatistics().catch(error=>errorAt("ownerError",error.message));});
+  byId("ownerAccountSearchForm").addEventListener("submit",event=>{event.preventDefault();ownerAccountPage=1;refreshOwnerAccounts();});
+  byId("ownerDirectoryScope").addEventListener("change",()=>{ownerAccountPage=1;refreshOwnerAccounts();});
+  byId("refreshOwnerAccountsBtn").addEventListener("click",refreshOwnerAccounts);
+  byId("ownerAccountsPrev").addEventListener("click",()=>{ownerAccountPage=Math.max(1,ownerAccountPage-1);refreshOwnerAccounts();});
+  byId("ownerAccountsNext").addEventListener("click",()=>{ownerAccountPage+=1;refreshOwnerAccounts();});
+  byId("cancelOwnerAccountAction").addEventListener("click",()=>byId("ownerAccountDialog").close());
+  byId("ownerAccountDialog").addEventListener("close",()=>{byId("ownerActionPassword").value="";pendingOwnerAccount=null;});
+  byId("ownerAccountActionForm").addEventListener("submit",async event=>{
+    event.preventDefault();if(!pendingOwnerAccount || !user?.isOwner)return;
+    const account=pendingOwnerAccount,accountId=user.id;
+    byId("confirmOwnerAccountAction").disabled=true;errorAt("ownerActionError");
+    try {
+      await api(`/api/owner/accounts/${encodeURIComponent(account.id)}/${account.active?"remove":"restore"}`,{method:"POST",body:JSON.stringify({email:account.email,password:byId("ownerActionPassword").value})});
+      if(user?.id!==accountId)return;
+      byId("ownerAccountDialog").close();await refreshOwnerAccounts();
+    }catch(error){errorAt("ownerActionError",error.message);byId("ownerActionPassword").value="";}
+    finally{byId("confirmOwnerAccountAction").disabled=false;}
+  });
+  async function loadOwnerStatistics() {
+    if(!user?.isOwner)return;
+    const accountId=user.id;
+    const result=await api("/api/owner/statistics");
+    if(!user?.isOwner || user.id!==accountId)return;
+    const number=value=>new Intl.NumberFormat("en-IN").format(value);
+    const money=value=>new Intl.NumberFormat("en-IN",{style:"currency",currency:"INR",maximumFractionDigits:0}).format(value/100);
+    const metrics=items=>`<dl class="owner-metrics">${items.map(([label,value])=>`<div><dt>${safe(label)}</dt><dd>${safe(value)}</dd></div>`).join("")}</dl>`;
+    const peak=Math.max(1,...result.searches.map(day=>day.total));
+    byId("ownerUpdated").textContent=`Updated ${new Date(result.generatedAt).toLocaleString("en-IN",{timeZone:result.timeZone})} IST`;
+    byId("ownerStatistics").innerHTML=`
+      <section class="owner-section"><h2>Accounts</h2>${metrics([["Customer accounts",number(result.accounts.customers)],["Businesses",number(result.accounts.businesses)],["Employees",number(result.accounts.employees)],["Customer profiles",number(result.accounts.profiles)],["Resume versions",number(result.accounts.resumes)]])}</section>
+      <section class="owner-section"><h2>Subscriptions &amp; payments</h2><p class="muted">${result.paymentMode==="test"?"Razorpay currently in test mode":result.paymentMode==="live"?"Razorpay currently in live mode":"Razorpay not configured"}</p>${metrics([["Customers with paid access",number(result.subscriptions.activeCustomers)],...result.subscriptions.plans.map(plan=>[`${plan.name} paid access`,number(plan.active)]),["Verified captured payments",money(result.money.captured)],["Refunded / disputed",money(result.money.revoked)]])}<p class="muted owner-note">All-time verified charges, before fees and taxes; not bank settlements. Historical test and live charges are not separated. Cancelled renewals retain paid access until expiry.</p></section>
+      <section class="owner-section"><div class="owner-section-heading"><h2>Customer searches</h2><strong>${number(result.searches.at(-1).total)} today</strong></div><p class="muted">Last 14 days · India time · Successful fetched batches and in-progress reservations</p><div class="owner-search-history"><table><thead><tr><th scope="col">Date</th><th scope="col">Searches</th><th scope="col">Volume</th></tr></thead><tbody>${result.searches.map(day=>`<tr><th scope="row">${safe(day.day)}</th><td>${number(day.total)}</td><td><meter min="0" max="${peak}" value="${day.total}" aria-label="${safe(day.day)} search volume">${number(day.total)}</meter></td></tr>`).join("")}</tbody></table></div></section>
+      <section class="owner-section"><h2>Job activity</h2>${metrics([["Saved postings",number(result.activity.saved)],["Viewed postings",number(result.activity.viewed)],["Currently marked applied",number(result.activity.applied)],["Cached AI assessments",number(result.activity.cachedAssessments)]])}<p class="muted owner-note">Posting totals are per customer. AI cache size is not an API call count. Provider request counts and compute costs are not tracked yet.</p></section>`;
+  }
+  byId("ownerStatsBtn").addEventListener("click",async()=>{
+    if(!user?.isOwner)return;
+    try{await flushProfile();showView("ownerView");errorAt("ownerError");await loadOwnerStatistics();}catch(error){errorAt("ownerError",error.message);}
+  });
+  byId("refreshOwnerBtn").addEventListener("click",async()=>{
+    byId("refreshOwnerBtn").disabled=true;
+    try{errorAt("ownerError");await loadOwnerStatistics();}catch(error){errorAt("ownerError",error.message);}finally{byId("refreshOwnerBtn").disabled=false;}
+  });
+  byId("ownerBackBtn").addEventListener("click",()=>showView(user?.role==="business" && !activeCustomer?"businessView":"workspaceView"));
+  async function loadBilling() {
+    if(user?.role!=="customer")return;
+    const accountId=user.id;
+    const result=await api("/api/billing");
+    if(user?.role!=="customer" || user.id!==accountId)return;
+    const subscription=result.subscription;
+    const plan=result.plans.find(plan=>plan.key===subscription?.planKey);
+    const pending=subscription && !["cancelled","completed","expired"].includes(subscription.status);
+    byId("billingStatus").textContent=result.active?`${plan?.name || "Customer"} plan active`:pending?["created","authenticated"].includes(subscription.status)?"Payment or subscription confirmation pending":"Subscription needs attention":"No active subscription";
+    byId("billingUsage").textContent=result.active?`${result.usage.used} of ${result.usage.limit} searches used today · ${result.usage.remaining} remaining`:"Choose a plan to search for jobs.";
+    byId("billingExpiry").textContent=result.active?`Paid access until ${new Date(subscription.paidUntil).toLocaleDateString("en-IN",{timeZone:"Asia/Kolkata"})}${subscription.status==="cancel_scheduled" || subscription.status==="cancelled"?" · Renewal cancelled":""}`:"";
+    byId("billingNotice").textContent=result.configured?(result.testMode?"Razorpay test mode. No real money is collected.":"Payments are completed securely on Razorpay. Activation may take a moment after payment."):"Payments are not available yet. Please contact support.";
+    byId("continuePayment").hidden=!subscription?.checkoutUrl;
+    if(subscription?.checkoutUrl)byId("continuePayment").href=subscription.checkoutUrl;
+    byId("cancelBillingBtn").hidden=!subscription || ["cancel_scheduled","cancelled","expired","completed"].includes(subscription.status);
+    byId("billingPlans").innerHTML=result.plans.map(plan=>`<article class="billing-plan"><h2>${safe(plan.name)}</h2><div class="billing-price">&#8377;${plan.amount/100}<span> / month</span></div><p>${plan.daily} searches per day</p><button class="primary" type="button" data-subscribe-plan="${safe(plan.key)}" ${!result.configured || result.active || pending?"disabled":""}><i data-lucide="credit-card"></i>${result.active && subscription.planKey===plan.key?"Current plan":"Subscribe"}</button></article>`).join("");
+    byId("billingPlans").querySelectorAll("[data-subscribe-plan]").forEach(button=>button.addEventListener("click",async()=>{
+      button.disabled=true;errorAt("billingError");
+      try {await api("/api/billing/checkout",{method:"POST",body:JSON.stringify({plan:button.dataset.subscribePlan})});await loadBilling();}
+      catch(error){errorAt("billingError",error.message);button.disabled=false;}
+    }));
+    renderIcons();
+  }
+  byId("billingBtn").addEventListener("click",async()=>{
+    if(user?.role!=="customer")return;
+    try {await flushProfile();showView("billingView");errorAt("billingError");await loadBilling();}catch(error){errorAt("billingError",error.message);}
+  });
+  byId("refreshBillingBtn").addEventListener("click",async()=>{
+    byId("refreshBillingBtn").disabled=true;
+    try{errorAt("billingError");await loadBilling();}catch(error){errorAt("billingError",error.message);}finally{byId("refreshBillingBtn").disabled=false;}
+  });
+  byId("billingBackBtn").addEventListener("click",()=>showView("workspaceView"));
+  byId("cancelBillingBtn").addEventListener("click",()=>{errorAt("cancelBillingError");byId("cancelBillingDialog").showModal();});
+  byId("keepBillingBtn").addEventListener("click",()=>byId("cancelBillingDialog").close());
+  byId("confirmCancelBillingBtn").addEventListener("click",async()=>{
+    byId("confirmCancelBillingBtn").disabled=true;
+    try{await api("/api/billing/cancel",{method:"POST",body:"{}"});byId("cancelBillingDialog").close();await loadBilling();}
+    catch(error){errorAt("cancelBillingError",error.message);}finally{byId("confirmCancelBillingBtn").disabled=false;}
+  });
   async function loadEmployees() {
     if (!user?.isAdmin) return;
     const result = await api("/api/employees");
@@ -476,7 +640,7 @@
     byId("createCustomerSubmit").disabled = true;
     errorAt("customerFormError");
     try {
-      const result = await api("/api/customers", { method: "POST", body: JSON.stringify({ name: byId("newCustomerName").value, email: byId("newCustomerEmail").value, region: byId("newCustomerRegion").value }) });
+      const result = await api("/api/customers", { method: "POST", body: JSON.stringify({ name: byId("newCustomerName").value, email: byId("newCustomerEmail").value, mobile:byId("newCustomerMobile").value, region: byId("newCustomerRegion").value }) });
       customers.push(result.customer);
       byId("customerSearch").value = "";
       renderDirectory();

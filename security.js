@@ -26,6 +26,12 @@ function createRateLimiter() {
 }
 
 function requestError(status, message) { return Object.assign(new Error(message), { status }); }
+async function readRawBody(request,limit=700000) {
+  const chunks=[];
+  let size=0;
+  for await(const chunk of request){size+=Buffer.byteLength(chunk);if(size>limit)throw requestError(413,"Request body is too large.");chunks.push(Buffer.from(chunk));}
+  return Buffer.concat(chunks);
+}
 
 function readJsonBody(request) {
   if (!/^application\/json(?:\s*;|$)/i.test(request.headers["content-type"] || "")) {
@@ -56,4 +62,4 @@ function readJsonBody(request) {
   });
 }
 
-module.exports = { securityHeaders, createRateLimiter, readJsonBody };
+module.exports = { securityHeaders, createRateLimiter, readJsonBody, readRawBody };

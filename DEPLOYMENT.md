@@ -17,6 +17,11 @@ Set these values in Render's Environment/Secrets dashboard, not in source files:
 | `OLLAMA_API_KEY` | Gateway token, or the chosen hosted AI service's token |
 | `OLLAMA_MODEL` | Exact installed/supported model name |
 
+Customer payments additionally require the five Razorpay variables in
+[BILLING.md](./BILLING.md). Set them through the same hosting secret store and
+configure the signed webhook before selling subscriptions. Production customer
+searches require an active paid entitlement; business searches remain unchanged.
+
 The Blueprint requests these values with `sync: false`; no credentials are
 embedded in it. It sets `NODE_ENV=production`, `HOST=0.0.0.0`, and
 `APP_DATA_DIR=/var/data/talenttrail`. Render supplies `PORT`.

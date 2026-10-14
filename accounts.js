@@ -1,5 +1,7 @@
 const { DatabaseSync, backup } = require("node:sqlite");
 const {allowedOrigin} = require("./hosting-config");
+const {isPlatformOwner,ownerStatistics} = require("./owner-stats");
+const {createBusinessAdmin} = require("./business-admin");
 const { randomBytes, randomUUID, scrypt, timingSafeEqual, createHash, createHmac } = require("node:crypto");
 const { createRateLimiter } = require("./security");
 const { postingUrl } = require("./safe-links");
@@ -13,7 +15,7 @@ const deriveKey = promisify(scrypt);
 const sessionLifetime = 7 * 24 * 60 * 60 * 1000;
 const idleLifetime = 30 * 60 * 1000;
 
-function createAccounts({ directory, sendJson, readJsonBody }) {
+function createAccounts({ directory, sendJson, readJsonBody, cancelCustomerBilling }) {
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const dbPath = path.join(directory, "accounts.sqlite");
   const db = new DatabaseSync(dbPath);
@@ -25,6 +27,10 @@ function createAccounts({ directory, sendJson, readJsonBody }) {
       role TEXT NOT NULL CHECK(role IN ('customer', 'business')),
       salt TEXT NOT NULL, password_hash TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS owner_account_activity (
+      id TEXT PRIMARY KEY,actor_id TEXT NOT NULL REFERENCES users(id),target_id TEXT NOT NULL REFERENCES users(id),
+      action TEXT NOT NULL,affected INTEGER NOT NULL,created_at TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS customers (
       id TEXT PRIMARY KEY, business_id TEXT REFERENCES users(id),
       user_id TEXT UNIQUE REFERENCES users(id), name TEXT NOT NULL,
@@ -32,6 +38,10 @@ function createAccounts({ directory, sendJson, readJsonBody }) {
     );
     CREATE TABLE IF NOT EXISTS sessions (
       token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), expires INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS customer_assignments (
+      customer_id TEXT NOT NULL REFERENCES customers(id),employee_id TEXT NOT NULL REFERENCES users(id),
+      PRIMARY KEY(customer_id,employee_id)
     );
     CREATE TABLE IF NOT EXISTS application_opens (
       id TEXT PRIMARY KEY, customer_id TEXT NOT NULL REFERENCES customers(id),
@@ -75,6 +85,9 @@ function createAccounts({ directory, sendJson, readJsonBody }) {
     db.exec("ALTER TABLE customer_job_records ADD COLUMN viewed INTEGER NOT NULL DEFAULT 0");
     db.exec("UPDATE customer_job_records SET viewed = 1 WHERE status IS NOT NULL");
   }
+  for(const [column,type] of [["applied_by","TEXT"],["applied_name","TEXT"],["applied_at","TEXT"]]) {
+    if(!db.prepare("PRAGMA table_info(customer_job_records)").all().some(item=>item.name===column))db.exec(`ALTER TABLE customer_job_records ADD COLUMN ${column} ${type}`);
+  }
   for (const row of db.prepare("SELECT * FROM application_opens ORDER BY opened_at ASC").all()) {
     const job = { title: row.title, company: row.company, url: row.url, matchedSkills: [] };
     const key = postingKey(job);
@@ -92,6 +105,7 @@ function createAccounts({ directory, sendJson, readJsonBody }) {
     db.exec("ALTER TABLE customers ADD COLUMN revision INTEGER NOT NULL DEFAULT 0");
   }
   const allowAuth = createRateLimiter();
+  const businessAdmin = createBusinessAdmin({db,requireUser,customerForUser,readJsonBody,sendJson});
 
   function fail(status, message) {
     const error = new Error(message);
@@ -162,7 +176,7 @@ function createAccounts({ directory, sendJson, readJsonBody }) {
   function userView(row) {
     return {id:row.id, name:row.name, email:row.email, role:row.role,
       businessId:row.role === "business" ? row.business_owner_id || row.id : null,
-      isAdmin:row.role === "business" && !row.business_owner_id};
+      isAdmin:row.role === "business" && !row.business_owner_id,isOwner:isPlatformOwner(row)};
   }
   function requireAdmin(user) {
     if (!user.isAdmin) fail(403, "Only the business admin can manage employee accounts.");
@@ -194,7 +208,9 @@ function createAccounts({ directory, sendJson, readJsonBody }) {
     return csrfToken(token);
   }
   function customerView(row) {
-    return { id: row.id, name: row.name, email: row.email, region: row.region, revision: row.revision, resumeVersionId:row.resume_version_id, profile: JSON.parse(row.profile) };
+    const profile=JSON.parse(row.profile);
+    const assignments=db.prepare("SELECT u.id,u.name FROM customer_assignments a JOIN users u ON u.id=a.employee_id WHERE a.customer_id=? AND u.disabled=0 ORDER BY u.name COLLATE NOCASE").all(row.id);
+    return { id: row.id, name: row.name, email: row.email, mobile:profile.mobile || "", region: row.region, revision: row.revision, resumeVersionId:row.resume_version_id, profile,assignments };
   }
   function ensureResumeVersion(customer) {
     db.prepare("INSERT OR IGNORE INTO resume_versions VALUES (?, ?, 'Main resume', ?, ?)")
@@ -209,15 +225,17 @@ function createAccounts({ directory, sendJson, readJsonBody }) {
     return input.trim();
   }
   function customerForUser(user, id) {
+    if(!db.prepare("SELECT id FROM users WHERE id=? AND disabled=0").get(user.id))fail(401,"Please sign in to continue.");
     const row = user.role === "business"
       ? db.prepare("SELECT * FROM customers WHERE id = ? AND business_id = ?").get(id, user.businessId)
       : db.prepare("SELECT * FROM customers WHERE id = ? AND user_id = ?").get(id, user.id);
     if (!row) fail(404, "Customer not found.");
+    if(user.role==="business" && !user.isAdmin && !db.prepare("SELECT 1 FROM customer_assignments WHERE customer_id=? AND employee_id=?").get(id,user.id))fail(404,"Customer not found.");
     return row;
   }
   function listCustomers(user) {
     return (user.role === "business"
-      ? db.prepare("SELECT * FROM customers WHERE business_id = ? ORDER BY name COLLATE NOCASE").all(user.businessId)
+      ? db.prepare("SELECT * FROM customers c WHERE business_id = ? AND (? OR EXISTS(SELECT 1 FROM customer_assignments a WHERE a.customer_id=c.id AND a.employee_id=?)) ORDER BY name COLLATE NOCASE").all(user.businessId,Number(user.isAdmin),user.id)
       : db.prepare("SELECT * FROM customers WHERE user_id = ?").all(user.id)).map(row => {
         const records = db.prepare("SELECT * FROM customer_job_records WHERE customer_id = ? ORDER BY updated_at DESC").all(row.id);
         const progress = { saved: 0, hidden: 0, opened: 0, applied: 0, interview: 0, offer: 0, rejected: 0 };
@@ -234,19 +252,22 @@ function createAccounts({ directory, sendJson, readJsonBody }) {
       });
   }
   function recordView(row) {
-    return { key: row.posting_key, job: JSON.parse(row.job), saved: Boolean(row.saved), hidden: Boolean(row.hidden), viewed: Boolean(row.viewed), status: row.status, updatedAt: row.updated_at };
+    return { key: row.posting_key, job: JSON.parse(row.job), saved: Boolean(row.saved), hidden: Boolean(row.hidden), viewed: Boolean(row.viewed), status: row.status, updatedAt: row.updated_at,
+      appliedBy:row.applied_by || null,appliedName:row.applied_name || "",appliedAt:row.applied_at || null };
   }
   function updateJobRecord(customerId, input, changes = {}, actor = null, action = "") {
     let job;
     try { job = cleanJob(input); } catch (error) { fail(400, error.message); }
     const key = postingKey(job);
+    db.exec("BEGIN IMMEDIATE");
+    try {
     const previous = db.prepare("SELECT * FROM customer_job_records WHERE customer_id = ? AND posting_key = ?").get(customerId, key);
     for (const flag of ["saved", "hidden", "viewed"]) if (changes[flag] !== undefined && typeof changes[flag] !== "boolean") fail(400, "Invalid job preference.");
     if (changes.status !== undefined && changes.status !== null && !applicationStatuses.includes(changes.status)) fail(400, "Invalid application stage.");
     const saved = changes.saved === undefined ? previous?.saved || 0 : Number(changes.saved);
     const hidden = changes.hidden === undefined ? previous?.hidden || 0 : Number(changes.hidden);
     const viewed = changes.viewed === undefined ? previous?.viewed || 0 : Number(changes.viewed);
-    const status = changes.status === undefined ? previous?.status || null : changes.status;
+    const status = action==="posting_opened"?previous?.status || "opened":changes.status === undefined ? previous?.status || null : changes.status;
     const previousJob = previous ? JSON.parse(previous.job) : {};
     if (job.resumeVersionId && job.resumeVersionId !== (previousJob.resumeVersionId || "default")) {
       delete previousJob.assessment;
@@ -254,11 +275,16 @@ function createAccounts({ directory, sendJson, readJsonBody }) {
       delete previousJob.experienceGroup;
     }
     const now = new Date().toISOString();
-    db.exec("BEGIN");
-    try {
+      const latest=previous;
+      const alreadyApplied=latest && ["applied","interview","offer","rejected"].includes(latest.status);
+      if(action!=="posting_opened" && changes.status==="applied" && alreadyApplied)fail(409,`Already applied${latest.applied_name?` by ${latest.applied_name}`:""}${latest.applied_at?` on ${latest.applied_at.slice(0,10)}`:""}.`);
+      if(action!=="posting_opened" && alreadyApplied && changes.status!==undefined && [null,"opened"].includes(changes.status) && actor?.role==="business" && !actor.isAdmin && latest.applied_by!==actor.id)fail(409,"Only the original applicant or business admin can undo this application.");
       db.prepare("INSERT INTO customer_job_records (customer_id, posting_key, job, saved, hidden, status, updated_at, viewed) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(customer_id, posting_key) DO UPDATE SET job = excluded.job, saved = excluded.saved, hidden = excluded.hidden, status = excluded.status, updated_at = excluded.updated_at, viewed = excluded.viewed")
         .run(customerId, key, JSON.stringify({ ...previousJob, ...job }), saved, hidden, status, now, viewed);
+      if(action!=="posting_opened" && changes.status==="applied")db.prepare("UPDATE customer_job_records SET applied_by=?,applied_name=?,applied_at=? WHERE customer_id=? AND posting_key=?").run(actor?.id || null,actor?.name || "",now,customerId,key);
+      else if(action!=="posting_opened" && changes.status!==undefined && [null,"opened"].includes(changes.status))db.prepare("UPDATE customer_job_records SET applied_by=NULL,applied_name=NULL,applied_at=NULL WHERE customer_id=? AND posting_key=?").run(customerId,key);
       const eventId = randomUUID();
+      businessAdmin.work(actor,customerId,"job_updated");
       if (action === "posting_opened") db.prepare("INSERT INTO application_opens VALUES (?, ?, ?, ?, ?, ?, ?)")
         .run(eventId, customerId, actor.id, job.title, job.company, job.url, now);
       if (actor?.role === "business" && (action === "posting_opened" || status !== (previous?.status || null))) {
@@ -336,6 +362,72 @@ function createAccounts({ directory, sendJson, readJsonBody }) {
         return;
       }
       const user = requireUser(request);
+      if(pathname.startsWith("/api/business/")) return await businessAdmin.route(request,response,pathname);
+      const ownerAccountMatch=pathname.match(/^\/api\/owner\/accounts(?:\/([^/]+)\/(remove|restore))?$/);
+      if(ownerAccountMatch) {
+        if(!isPlatformOwner(user))fail(403,"Platform owner access required.");
+        if(!ownerAccountMatch[1] && request.method==="GET") {
+          const params=new URL(request.url,"http://localhost").searchParams;
+          const query=string(params.get("q"),200);
+          const page=Math.max(1,Math.min(100000,Number.parseInt(params.get("page"),10)||1));
+          const pattern=`%${query.replace(/[\\%_]/g,"\\$&")}%`;
+          if(params.get("view")==="profiles") {
+            const where="WHERE c.name LIKE ? ESCAPE '\\' OR c.email LIKE ? ESCAPE '\\' OR b.email LIKE ? ESCAPE '\\'";
+            const total=db.prepare(`SELECT COUNT(*) total FROM customers c LEFT JOIN users b ON b.id=c.business_id ${where}`).get(pattern,pattern,pattern).total;
+            const accounts=db.prepare(`SELECT c.id,c.name,c.email,c.region,b.name businessName,b.email businessEmail FROM customers c LEFT JOIN users b ON b.id=c.business_id ${where} ORDER BY c.name COLLATE NOCASE,c.id LIMIT 25 OFFSET ?`).all(pattern,pattern,pattern,(page-1)*25).map(row=>({...row,kind:"profile",active:true,canRemove:false,canRestore:false,isOwner:false}));
+            sendJson(response,200,{ok:true,accounts,total,page,pageSize:25,history:[]});return;
+          }
+          const where="WHERE u.name LIKE ? ESCAPE '\\' OR u.email LIKE ? ESCAPE '\\' OR b.email LIKE ? ESCAPE '\\'";
+          const total=db.prepare(`SELECT COUNT(*) total FROM users u LEFT JOIN users b ON b.id=u.business_owner_id ${where}`).get(pattern,pattern,pattern).total;
+          const rows=db.prepare(`SELECT u.id,u.name,u.email,u.role,u.disabled,u.business_owner_id,b.name business_name,b.email business_email,b.disabled business_disabled,
+            (SELECT COUNT(*) FROM users e WHERE e.business_owner_id=u.id AND e.disabled=0) employees
+            FROM users u LEFT JOIN users b ON b.id=u.business_owner_id ${where}
+            ORDER BY u.disabled,u.name COLLATE NOCASE,u.id LIMIT 25 OFFSET ?`).all(pattern,pattern,pattern,(page-1)*25);
+          const accounts=rows.map(row=>({id:row.id,name:row.name,email:row.email,kind:row.business_owner_id?"employee":row.role,active:!row.disabled,
+            businessEmail:row.business_email || "",businessName:row.business_name || "",employees:row.employees,
+            isOwner:isPlatformOwner(row),canRemove:!row.disabled && row.id!==user.id,
+            canRestore:Boolean(row.disabled && !row.business_disabled)}));
+          const history=db.prepare(`SELECT a.action,a.affected,a.created_at,u.email actor_email,t.email target_email
+            FROM owner_account_activity a JOIN users u ON u.id=a.actor_id JOIN users t ON t.id=a.target_id ORDER BY a.created_at DESC,a.rowid DESC LIMIT 20`).all();
+          sendJson(response,200,{ok:true,accounts,total,page,pageSize:25,history});return;
+        }
+        if(ownerAccountMatch[1] && request.method==="POST") {
+          if(!allowAuth(`owner-change:${user.id}`,10,600000))fail(429,"Too many account changes. Try again in 10 minutes.");
+          const body=await readJsonBody(request);
+          const password=typeof body.password==="string"?body.password:"";
+          if(!password || password.length>128)fail(400,"Enter your owner account password.");
+          const stored=db.prepare("SELECT salt,password_hash FROM users WHERE id=? AND disabled=0").get(user.id);
+          const actual=await deriveKey(password,stored?.salt || "missing-owner",64);
+          if(!stored || !timingSafeEqual(actual,Buffer.from(stored.password_hash,"hex")))fail(403,"Owner password is incorrect.");
+          const targetId=ownerAccountMatch[1],action=ownerAccountMatch[2];
+          if(targetId===user.id)fail(400,"You cannot remove your own owner account.");
+          const target=db.prepare("SELECT * FROM users WHERE id=?").get(targetId);
+          if(!target)fail(404,"Account not found.");
+          if(body.email!==target.email)fail(400,"Account email confirmation does not match.");
+          if(action==="remove" && !target.disabled && target.role==="customer") {
+            if(!cancelCustomerBilling)fail(503,"Billing cancellation is unavailable. No account access was changed.");
+            await cancelCustomerBilling(target.id);
+          }
+          const current=requireUser(request);
+          if(!isPlatformOwner(current))fail(403,"Platform owner access required.");
+          db.exec("BEGIN IMMEDIATE");
+          try {
+            if(action==="restore") {
+              if(target.business_owner_id && db.prepare("SELECT disabled FROM users WHERE id=?").get(target.business_owner_id)?.disabled)fail(409,"Restore the business admin before restoring this employee.");
+              const changed=db.prepare("UPDATE users SET disabled=0 WHERE id=? AND disabled=1").run(target.id);
+              if(changed.changes)db.prepare("INSERT INTO owner_account_activity VALUES(?,?,?,?,?,?)").run(randomUUID(),user.id,target.id,"restored",1,new Date().toISOString());
+            } else {
+              const affected=db.prepare("SELECT id FROM users WHERE (id=? OR business_owner_id=?) AND disabled=0").all(target.id,target.role==="business" && !target.business_owner_id?target.id:"");
+              if(affected.some(row=>row.id===user.id))fail(400,"Removing this business would revoke your own owner access.");
+              for(const row of affected){db.prepare("UPDATE users SET disabled=1 WHERE id=?").run(row.id);db.prepare("DELETE FROM sessions WHERE user_id=?").run(row.id);}
+              if(affected.length)db.prepare("INSERT INTO owner_account_activity VALUES(?,?,?,?,?,?)").run(randomUUID(),user.id,target.id,"removed",affected.length,new Date().toISOString());
+            }
+            db.exec("COMMIT");
+          }catch(error){db.exec("ROLLBACK");throw error;}
+          sendJson(response,200,{ok:true});return;
+        }
+        fail(405,"Method not allowed.");
+      }
       const employeeMatch = pathname.match(/^\/api\/employees(?:\/([^/]+))?$/);
       if (employeeMatch) {
         requireAdmin(user);
@@ -382,12 +474,36 @@ function createAccounts({ directory, sendJson, readJsonBody }) {
         const name = string(body.name);
         const region = string(body.region);
         const accountEmail = email(body.email);
+        requireUser(request);
         if (!name || !region) fail(400, "Customer name and region are required.");
         const id = randomUUID();
-        const profile = { fullName: name, email: accountEmail, profileRegion: region };
-        db.prepare("INSERT INTO customers (id, business_id, user_id, name, email, region, profile) VALUES (?, ?, NULL, ?, ?, ?, ?)").run(id, user.businessId, name, accountEmail, region, JSON.stringify(profile));
+        if(body.mobile!==undefined && (typeof body.mobile!=="string" || body.mobile.length>100))fail(400,"Use a phone number up to 100 characters.");
+        const profile = { fullName: name, email: accountEmail, mobile:string(body.mobile,100), profileRegion: region };
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          db.prepare("INSERT INTO customers (id, business_id, user_id, name, email, region, profile) VALUES (?, ?, NULL, ?, ?, ?, ?)").run(id, user.businessId, name, accountEmail, region, JSON.stringify(profile));
+          if(!user.isAdmin)db.prepare("INSERT INTO customer_assignments VALUES(?,?)").run(id,user.id);
+          db.exec("COMMIT");
+        }catch(error){db.exec("ROLLBACK");throw error;}
         sendJson(response, 201, { ok: true, customer: customerView(customerForUser(user, id)) });
         return;
+      }
+      const assignmentMatch=pathname.match(/^\/api\/customers\/([^/]+)\/assignments$/);
+      if(assignmentMatch) {
+        requireAdmin(user);
+        const body=await readJsonBody(request);
+        const customer=customerForUser(requireUser(request),assignmentMatch[1]);
+        if(request.method!=="PUT")fail(405,"Method not allowed.");
+        if(!Array.isArray(body.employeeIds) || body.employeeIds.length>100 || body.employeeIds.some(id=>typeof id!=="string"))fail(400,"Choose valid employee accounts.");
+        const ids=[...new Set(body.employeeIds)];
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          for(const id of ids)if(!db.prepare("SELECT id FROM users WHERE id=? AND business_owner_id=? AND disabled=0").get(id,user.id))fail(400,"Employees must be active members of your business.");
+          db.prepare("DELETE FROM customer_assignments WHERE customer_id=?").run(customer.id);
+          for(const id of ids)db.prepare("INSERT INTO customer_assignments VALUES(?,?)").run(customer.id,id);
+          db.exec("COMMIT");
+        }catch(error){db.exec("ROLLBACK");throw error;}
+        sendJson(response,200,{ok:true,customer:customerView(customerForUser(user,customer.id))});return;
       }
       const versionMatch = pathname.match(/^\/api\/customers\/([^/]+)\/resume-versions(?:\/([^/]+))?$/);
       if (versionMatch) {
@@ -446,6 +562,7 @@ function createAccounts({ directory, sendJson, readJsonBody }) {
         }
         if (match[2] === "/jobs" && request.method === "PUT") {
           const body = await readJsonBody(request);
+          customerForUser(requireUser(request),customer.id);
           sendJson(response, 200, { ok: true, record: updateJobRecord(customer.id, body.job, body, user) }); return;
         }
         if (!match[2] && request.method === "GET") {
@@ -468,6 +585,7 @@ function createAccounts({ directory, sendJson, readJsonBody }) {
               .run(JSON.stringify(profile), name, region, profileEmail, customer.id);
             db.prepare("UPDATE resume_versions SET profile = ?, updated_at = ? WHERE customer_id = ? AND id = ?")
               .run(JSON.stringify(profile), new Date().toISOString(), customer.id, current.resume_version_id);
+            if(current.profile!==JSON.stringify(profile))businessAdmin.work(user,customer.id,"profile_updated");
             db.exec("COMMIT");
           } catch (error) { db.exec("ROLLBACK"); throw error; }
           sendJson(response, 200, { ok: true, customer: customerView(customerForUser(user, customer.id)) });
@@ -494,7 +612,9 @@ function createAccounts({ directory, sendJson, readJsonBody }) {
       sendJson(response, error.status || (error instanceof SyntaxError ? 400 : 500), { ok: false, error: error.status ? error.message : "Unable to complete the request. Please try again." });
     }
   }
-  return { route, currentUser, checkOrigin, checkCsrf,
+  return { route, currentUser, checkOrigin, checkCsrf, ownerStatistics:request=>ownerStatistics(db,currentUser(request)),
+    businessSearch(request,filters,fetchPage) {return businessAdmin.search(requireUser(request),filters,fetchPage);},
+    recordBusinessWork(request,id,kind) {const user=requireUser(request);customerForUser(user,id);businessAdmin.work(user,id,kind);},
     getCustomer: (request, id) => customerView(customerForUser(requireUser(request), id)),
     getJobSearch(request, id) {
       customerForUser(requireUser(request), id);

@@ -1476,6 +1476,7 @@ function renderJobSearchResults(search, fallbackMessage = "", appendFrom = 0) {
         <div class="job-fit" aria-live="polite"></div>
         <div class="job-card-footer">
           <label class="job-applied"><input type="checkbox" data-applied-job="${index}" aria-label="Applied to ${escapeHtml(job.title)}" ${window.jobLibrary.isApplied(state) ? "checked" : ""}>Applied</label>
+          ${window.jobLibrary.isApplied(state)?`<span class="already-applied-note">Already applied${state?.appliedName?` by ${escapeHtml(state.appliedName)}`:""}${state?.appliedAt?` · ${escapeHtml(state.appliedAt.slice(0,10))}`:""}</span>`:""}
           <button type="button" class="icon-button job-save" data-save-job="${index}" aria-label="${state?.saved ? "Unsave" : "Save"} job" title="${state?.saved ? "Unsave" : "Save"} job" aria-pressed="${Boolean(state?.saved)}"><i data-lucide="bookmark"></i></button>
           <button type="button" class="icon-button job-hide" data-hide-job="${index}" aria-label="${state?.hidden ? "Restore" : "Hide"} job" title="${state?.hidden ? "Restore" : "Hide"} job"><i data-lucide="${state?.hidden ? "eye" : "eye-off"}"></i></button>
           <a class="apply-link" href="${escapeHtml(window.safeLinks.postingUrl(job.url) || '#')}" aria-label="Apply to ${escapeHtml(job.title)}" title="Apply" target="_blank" rel="noopener noreferrer">${escapeHtml(job.applyLabel || "Apply")}<i data-lucide="arrow-up-right"></i></a>
@@ -1633,7 +1634,7 @@ async function updateJobSearches() {
       location: [formData.location, formData.country].filter(Boolean).join(", "),
       jobs: [],
       isReal: true
-    }, `JobsPipe unavailable: ${error.message}`);
+    }, `Search unavailable: ${error.message}`);
   } finally {
     if (generation === workspaceGeneration) {
     $("jobBoard").setAttribute("aria-busy", "false");
@@ -1701,8 +1702,11 @@ function bindJobToggles() {
   document.querySelectorAll(".apply-link").forEach((link) => {
     if (link.dataset.bound) return;
     link.dataset.bound = "true";
-    link.addEventListener("click", () => {
+    link.addEventListener("click", event => {
       const card = link.closest(".job-card");
+      const job=currentJobSearch.jobs[Number(card.dataset.jobIndex)];
+      const record=jobRecords.get(window.jobLibrary.postingKey(job));
+      if(window.jobLibrary.isApplied(record) && !window.confirm(`Already applied${record.appliedName?` by ${record.appliedName}`:""}${record.appliedAt?` on ${record.appliedAt.slice(0,10)}`:""}. Open the posting anyway?`)){event.preventDefault();return;}
       window.portal?.recordApplication(currentJobSearch.jobs[Number(card.dataset.jobIndex)]);
     });
   });

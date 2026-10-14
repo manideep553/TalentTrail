@@ -2,6 +2,8 @@
 
 Cloud deployment, secret configuration, authenticated AI, queue limits, and
 backup/restore instructions are in [DEPLOYMENT.md](./DEPLOYMENT.md).
+Customer Razorpay plans, required keys, webhooks, and daily quota rules are in
+[BILLING.md](./BILLING.md). Business billing remains unchanged.
 
 ## Run locally
 
@@ -261,3 +263,11 @@ the same ranking. Ranking only considers loaded jobs, not unseen provider pages.
 Saved assessments without individual technology checks are upgraded when their cards become visible.
 
 If Ollama is unavailable, search and Apply continue working. Use Assess fit to retry. The server selects an installed model automatically, or uses `OLLAMA_MODEL` if configured. Active search sessions last 30 minutes; restoring saved results renews the session without querying JobsPipe. Completed assessments are persisted with the customer's latest search. Long descriptions/profile histories are bounded to fit local inference; review the original posting for completeness. Search pagination remains independent of assessment.
+
+## Owner Dashboard
+
+See [Owner Statistics Setup](OWNER.md) to grant your existing account server-configured access to platform-wide statistics. Business admin permissions do not grant platform owner access.
+
+## Business Assignments
+
+See [Business Workflow](BUSINESS.md) for employee customer assignments, upgrade behavior and duplicate-application tracking. Existing customers must be assigned by an admin before employees can access them.

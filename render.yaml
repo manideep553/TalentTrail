@@ -42,3 +42,17 @@ services:
         sync: false
       - key: OLLAMA_MODEL
         sync: false
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+      - key: RAZORPAY_PLAN_STARTER
+        sync: false
+      - key: RAZORPAY_PLAN_PLUS
+        sync: false
+      - key: BILLING_ENFORCED
+        value: "1"
+      - key: PLATFORM_OWNER_IDS
+        sync: false

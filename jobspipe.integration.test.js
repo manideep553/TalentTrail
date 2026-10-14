@@ -11,7 +11,7 @@ test("grouped backend batches provider pages and keeps cursor, employer validati
   const aiLog = path.join(directory, "ai.log");
   const port = 4217;
   const start = () => spawn(process.execPath, ["-r", path.join(__dirname, "test-fixtures/grouped-jobspipe.cjs"), "server.js"], {
-    cwd: __dirname, env: { ...process.env, PORT: String(port), AUTO_START_OLLAMA: "0", APP_DATA_DIR: directory, JOBSPIPE_API_KEY: "fixture", TEST_PROVIDER_LOG: log, TEST_AI_LOG: aiLog, OLLAMA_MODEL: "fixture-model" },
+    cwd: __dirname, env: { ...process.env, BILLING_ENFORCED:"0", PORT: String(port), AUTO_START_OLLAMA: "0", APP_DATA_DIR: directory, JOBSPIPE_API_KEY: "fixture", TEST_PROVIDER_LOG: log, TEST_AI_LOG: aiLog, OLLAMA_MODEL: "fixture-model" },
     stdio: ["ignore", "pipe", "pipe"]
   });
   let child = start();
