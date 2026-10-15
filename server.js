@@ -18,7 +18,10 @@ const {AIQueue} = require("./ai-queue");
 const {ollamaFetch} = require("./ollama-client");
 const {createBackupManager} = require("./backups");
 const {createBilling} = require("./billing");
+const {cleanJob} = require("./job-library");
+const {draftKey, tailorResume} = require("./resume-tailor");
 const jobSearchSessions = new Map();
+const resumeDraftCache = new Map();
 
 const root = __dirname;
 loadLocalEnv(root);
@@ -488,6 +491,41 @@ const backups = createBackupManager({directory:config.backupDir,retention:config
 const allowRequest = createRateLimiter();
 const activeRequests = new Set();
 
+async function handleResumeTailor(request, response) {
+  try {
+    const body = await readJsonBody(request);
+    if (typeof body.customerId !== "string" || typeof body.resumeVersionId !== "string" || !Number.isInteger(body.expectedRevision)) {
+      throw Object.assign(new Error("Select a saved customer resume before generating a draft."), {status:400});
+    }
+    const current = () => {
+      const customer = accounts.getCustomer(request, body.customerId);
+      if (customer.revision !== body.expectedRevision || customer.resumeVersionId !== body.resumeVersionId) {
+        throw Object.assign(new Error("The resume changed. Close this draft and generate a new one."), {status:409});
+      }
+      return customer;
+    };
+    const customer = current();
+    let job;
+    try { job = cleanJob(body.job); } catch (error) { throw Object.assign(error, {status:400}); }
+    if (!job.roleDetails.trim()) throw Object.assign(new Error("This posting has no description to tailor against."), {status:422});
+    const key = draftKey(customer, job, ollamaBase);
+    for (const [entry, value] of resumeDraftCache) if (value.expires <= Date.now()) resumeDraftCache.delete(entry);
+    const cached = resumeDraftCache.get(key);
+    const draft = cached?.draft || await aiQueue.run(async () => {
+      current();
+      return tailorResume(ollamaBase, customer.profile, job);
+    }, {key:`resume-tailor:${key}`});
+    current();
+    if (!cached) {
+      if (resumeDraftCache.size >= 32) resumeDraftCache.delete(resumeDraftCache.keys().next().value);
+      resumeDraftCache.set(key, {draft, expires:Date.now() + 15 * 60000});
+    }
+    sendJson(response, 200, {ok:true, ...draft, cached:!!cached, sourceRevision:customer.revision, sourceResumeVersionId:customer.resumeVersionId});
+  } catch (error) {
+    sendJson(response, error.status || 503, {ok:false, error:error.status ? error.message : "Ollama could not create a valid draft. Check that your configured model is running, then try again."});
+  }
+}
+
 const server = http.createServer((request, response) => {
   securityHeaders(response);
   if (!config.allowedHosts.has(request.headers.host)) {
@@ -527,7 +565,7 @@ const server = http.createServer((request, response) => {
       sendJson(response, error.status, { ok: false, error: error.message });
       return;
     }
-    const expensive = ["/api/jobs", "/api/ollama-extract", "/api/job-fit"].includes(requestUrl.pathname);
+    const expensive = ["/api/jobs", "/api/ollama-extract", "/api/job-fit", "/api/resume-tailor"].includes(requestUrl.pathname);
     if (expensive) {
       const key = `${user.id}:${requestUrl.pathname}`;
       if (activeRequests.has(key) || !allowRequest(key, requestUrl.pathname === "/api/job-fit" ? 120 : 20, 600000)) {
@@ -547,6 +585,11 @@ const server = http.createServer((request, response) => {
   }
   if (requestUrl.pathname === "/api/job-fit" && request.method === "POST") {
     handleJobFit(request, response);
+    return;
+  }
+  if (requestUrl.pathname === "/api/resume-tailor") {
+    if (request.method !== "POST") { sendJson(response, 405, {ok:false, error:"Method not allowed."}); return; }
+    handleResumeTailor(request, response);
     return;
   }
   if(requestUrl.pathname.startsWith("/api/billing")) {

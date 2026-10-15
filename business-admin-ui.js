@@ -1,13 +1,27 @@
-window.createBusinessAdminUI = ({api,getUser,showView,openCustomer,showDirectory,flushProfile}) => {
+window.createBusinessAdminUI = ({api,getUser,showView,openCustomer,showDirectory,flushProfile,openTeam}) => {
   const $=id=>document.getElementById(id);
   const safe=value=>String(value ?? "").replace(/[&<>"']/g,char=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[char]));
   const date=value=>value?new Date(value).toLocaleString():"No recorded work";
   const icons=()=>window.lucide?.createIcons();
   const message=(id,text="")=>{ $(id).textContent=text;$(id).hidden=!text; };
   let data=null,selected=new Set(),visible=[],tab="attention",taskCustomer=null,reportCustomer=null,report=null,importFile=null,generation=0;
+  let assignmentTargets=[],assignmentEmployee=null,employeeCustomers=new Set();
   const checked=id=>[...$(id).querySelectorAll("input:checked")].map(input=>input.value);
-  function employeeChoices(id) {
-    $(id).innerHTML=data.employees.filter(person=>person.active).map(person=>`<label><input type="checkbox" value="${safe(person.id)}"><span>${safe(person.name)}<small>${safe(person.email)}</small></span></label>`).join("") || '<p class="muted">No active employees.</p>';
+  function employeeChoices(id,assigned=[]) {
+    $(id).innerHTML=data.employees.filter(person=>person.active).map(person=>`<label><input type="checkbox" value="${safe(person.id)}" ${assigned.includes(person.id)?"checked":""}><span>${safe(person.name)}<small>${safe(person.email)}</small></span></label>`).join("") || '<p class="muted">No active employees. Add an employee from Manage accounts.</p>';
+  }
+  function openAssignments(customer) {
+    assignmentTargets=customer?[customer.id]:[...selected];
+    employeeChoices("adminBulkEmployees",customer?.assignments.map(person=>person.id) || []);
+    $("adminBulkSummary").textContent=customer?`${customer.name} · ${customer.email}`:`${assignmentTargets.length} selected customers`;
+    $("adminBulkMode").value=customer?"replace":"add";$("adminBulkModeLabel").hidden=!!customer;
+    message("adminBulkError");$("adminBulkDialog").showModal();
+  }
+  function renderEmployeeCustomers() {
+    const query=$("adminAssignmentSearch").value.trim().toLowerCase(),phone=/^[+\d\s().-]+$/.test(query)?query.replace(/\D/g,""):"";
+    const customers=data.customers.filter(customer=>[customer.name,customer.email,customer.mobile].join(" ").toLowerCase().includes(query) || (phone && customer.mobile.replace(/\D/g,"").includes(phone)));
+    $("adminAssignmentCustomers").innerHTML=customers.map(customer=>`<label><input type="checkbox" data-employee-customer="${safe(customer.id)}" ${employeeCustomers.has(customer.id)?"checked":""}><span>${safe(customer.name)}<small>${safe(customer.email)} · ${safe(customer.region)}</small></span></label>`).join("") || '<p class="muted">No matching customers.</p>';
+    $("adminAssignmentCount").textContent=`${employeeCustomers.size} customer${employeeCustomers.size===1?"":"s"} selected`;
   }
   function setTab(next) {
     tab=next;
@@ -26,18 +40,26 @@ window.createBusinessAdminUI = ({api,getUser,showView,openCustomer,showDirectory
     visible=data.customers.filter(customer=>([customer.name,customer.email,customer.mobile].join(" ").toLowerCase().includes(query) || (phone && customer.mobile.replace(/\D/g,"").includes(phone)))
       && (!employee || customer.assignments.some(person=>person.id===employee))
       && (filter==="all" || (filter==="attention" && customer.needsAttention) || (filter==="overdue" && customer.overdue) || (filter==="stale" && customer.stale) || (filter==="missing" && customer.missing.length) || (filter==="unassigned" && !customer.assignments.length)));
-    $("adminCustomerRows").innerHTML=visible.map(customer=>`<tr><td><input type="checkbox" data-admin-select="${safe(customer.id)}" aria-label="Select ${safe(customer.name)}" ${selected.has(customer.id)?"checked":""}></td><td><strong>${safe(customer.name)}</strong><small>${safe(customer.email)}</small><small>${safe(customer.mobile)}</small></td><td>${customer.assignments.map(person=>safe(person.name)).join(", ") || "Unassigned"}</td><td>${[customer.overdue?`${customer.overdue} overdue follow-up${customer.overdue===1?"":"s"}`:"",customer.stale?"No recent work":"",customer.missing.length?`Missing: ${customer.missing.join(", ")}`:""].filter(Boolean).map(item=>`<span class="admin-attention">${safe(item)}</span>`).join("") || "Up to date"}</td><td>${safe(date(customer.lastWorkedAt))}</td><td>${customer.submitted}</td><td><div class="admin-actions"><button class="icon-button" type="button" data-admin-open="${safe(customer.id)}" title="Open profile" aria-label="Open ${safe(customer.name)} profile"><i data-lucide="arrow-up-right"></i></button><button class="icon-button" type="button" data-admin-followup="${safe(customer.id)}" title="Follow-ups" aria-label="Follow-ups for ${safe(customer.name)}"><i data-lucide="calendar-clock"></i></button><button class="icon-button" type="button" data-admin-report="${safe(customer.id)}" title="Weekly report" aria-label="Weekly report for ${safe(customer.name)}"><i data-lucide="file-chart-column"></i></button></div></td></tr>`).join("") || '<tr><td colspan="7">No customers match these filters.</td></tr>';
+    $("adminVisibleCount").textContent=`${visible.length} of ${data.customers.length} customers`;
+    $("adminCustomerRows").innerHTML=visible.map(customer=>{
+      const flags=[];
+      if(customer.overdue)flags.push(`<span class="admin-status overdue"><i data-lucide="clock-alert"></i>${customer.overdue} overdue</span>`);
+      if(customer.missing.length)flags.push(`<span class="admin-status incomplete" title="Missing: ${safe(customer.missing.join(", "))}"><i data-lucide="file-warning"></i>Incomplete resume</span><small>${safe(customer.missing.join(", "))}</small>`);
+      if(customer.stale)flags.push(`<span class="admin-status inactive"><i data-lucide="history"></i>${customer.lastWorkedAt?"No work in 7 days":"Not started"}</span>`);
+      if(!customer.assignments.length)flags.push('<span class="admin-status unassigned">Unassigned</span>');
+      return `<tr><td class="admin-row-check"><input type="checkbox" data-admin-select="${safe(customer.id)}" aria-label="Select ${safe(customer.name)}" ${selected.has(customer.id)?"checked":""}></td><td class="admin-row-identity"><div class="admin-identity"><span class="admin-avatar">${safe(customer.name.slice(0,1).toUpperCase())}</span><div><strong>${safe(customer.name)}</strong><small>${safe(customer.email)}</small>${customer.mobile?`<small>${safe(customer.mobile)}</small>`:""}</div></div></td><td data-label="Employees"><div class="admin-assignees">${customer.assignments.map(person=>`<span>${safe(person.name)}</span>`).join("") || '<span class="muted">No employee assigned</span>'}</div><button class="plain-button admin-assign-button" type="button" data-admin-assign="${safe(customer.id)}" aria-label="Assign employees to ${safe(customer.name)}"><i data-lucide="user-round-plus"></i>Assign employees</button></td><td data-label="Attention">${flags.join("") || '<span class="admin-status ready"><i data-lucide="circle-check"></i>Up to date</span>'}</td><td data-label="Last activity">${safe(date(customer.lastWorkedAt))}</td><td data-label="Applied"><span class="admin-number">${customer.submitted}</span></td><td class="admin-row-actions"><div class="admin-actions"><button class="icon-button" type="button" data-admin-open="${safe(customer.id)}" title="Open profile" aria-label="Open ${safe(customer.name)} profile"><i data-lucide="arrow-up-right"></i></button><button class="icon-button" type="button" data-admin-followup="${safe(customer.id)}" title="Follow-ups" aria-label="Follow-ups for ${safe(customer.name)}"><i data-lucide="calendar-clock"></i></button><button class="icon-button" type="button" data-admin-report="${safe(customer.id)}" title="Weekly report" aria-label="Weekly report for ${safe(customer.name)}"><i data-lucide="file-chart-column"></i></button></div></td></tr>`;
+    }).join("") || '<tr><td colspan="7" class="admin-empty">No customers match these filters.</td></tr>';
     selections();icons();
   }
   function render() {
     $("adminUpdated").textContent=`Updated ${date(data.generatedAt)}`;
-    const metrics=[["Customers",data.customers.length],["Need attention",data.customers.filter(c=>c.needsAttention).length],["Overdue follow-ups",data.customers.reduce((sum,c)=>sum+c.overdue,0)],["Marked submitted",data.customers.reduce((sum,c)=>sum+c.submitted,0)]];
-    $("adminMetrics").innerHTML=metrics.map(([label,count])=>`<div><span>${label}</span><strong>${count}</strong></div>`).join("");
+    const metrics=[["Customers",data.customers.length,"users","customer"],["Need attention",data.customers.filter(c=>c.needsAttention).length,"circle-alert","attention"],["Overdue follow-ups",data.customers.reduce((sum,c)=>sum+c.overdue,0),"calendar-clock","overdue"],["Applications",data.customers.reduce((sum,c)=>sum+c.submitted,0),"send","application"]];
+    $("adminMetrics").innerHTML=metrics.map(([label,count,icon,kind])=>`<div class="admin-metric ${kind}"><span class="admin-metric-label"><i data-lucide="${icon}"></i>${label}</span><strong>${count}</strong>${kind==="application"?'<small>Marked as submitted</small>':""}</div>`).join("");
     const filter=$("adminEmployeeFilter").value;
     $("adminEmployeeFilter").innerHTML='<option value="">All employees</option>'+data.employees.filter(e=>e.active).map(e=>`<option value="${safe(e.id)}">${safe(e.name)}</option>`).join("");
     $("adminEmployeeFilter").value=filter;
     selected=new Set([...selected].filter(id=>data.customers.some(c=>c.id===id)));
-    $("adminEmployeeRows").innerHTML=data.employees.map(employee=>`<tr><td><strong>${safe(employee.name)}</strong><small>${safe(employee.email)}</small>${employee.active?"":"<small>Access revoked</small>"}</td><td>${employee.assigned}</td><td>${employee.attention}</td><td>${employee.weeklySubmitted}</td><td>${employee.used}${employee.pending?` (${employee.pending} pending)`:""}</td><td>${employee.cacheHits}</td><td>${employee.active?`<form class="admin-limit-form" data-admin-limit="${safe(employee.id)}"><input type="number" min="0" max="10000" step="1" value="${employee.dailyLimit ?? ""}" placeholder="Unlimited" aria-label="Daily allowance for ${safe(employee.name)}"><button class="icon-button" type="submit" title="Save allowance" aria-label="Save allowance for ${safe(employee.name)}"><i data-lucide="save"></i></button></form>`:"-"}</td></tr>`).join("") || '<tr><td colspan="7">No employees yet. Add employee accounts from the team menu.</td></tr>';
+    $("adminEmployeeRows").innerHTML=data.employees.map(employee=>`<tr><td class="admin-row-identity"><strong>${safe(employee.name)}</strong><small>${safe(employee.email)}</small>${employee.active?"":"<small>Access revoked</small>"}</td><td data-label="Customers">${employee.assigned}</td><td data-label="Need attention">${employee.attention}</td><td data-label="Applied this week">${employee.weeklySubmitted}</td><td data-label="Searches today">${employee.used}${employee.pending?` (${employee.pending} pending)`:""}</td><td data-label="Reused searches">${employee.cacheHits}</td><td data-label="Daily limit">${employee.active?`<form class="admin-limit-form" data-admin-limit="${safe(employee.id)}"><input type="number" min="0" max="10000" step="1" value="${employee.dailyLimit ?? ""}" placeholder="Unlimited" aria-label="Daily allowance for ${safe(employee.name)}"><button class="icon-button" type="submit" title="Save allowance" aria-label="Save allowance for ${safe(employee.name)}"><i data-lucide="save"></i></button></form>`:"-"}</td><td class="admin-row-actions">${employee.active?`<button class="secondary admin-assign-button" type="button" data-assign-employee="${safe(employee.id)}" aria-label="Assign customers to ${safe(employee.name)}"><i data-lucide="user-round-plus"></i>Assign customers</button>`:"-"}</td></tr>`).join("") || '<tr><td colspan="8" class="admin-empty">No employees yet.</td></tr>';
     const usage=data.searchUsage;
     $("adminUsageTotals").textContent=`Business totals today (India time, including admins): ${usage.done || 0} fresh batches completed, ${usage.pending || 0} pending, ${usage.cached || 0} cache hits, ${usage.failed || 0} failed. A batch can contain multiple provider requests.`;
     renderCustomers();setTab(tab);icons();
@@ -83,6 +105,7 @@ window.createBusinessAdminUI = ({api,getUser,showView,openCustomer,showDirectory
   $("businessAdminBtn").addEventListener("click",show);
   $("adminRefreshBtn").addEventListener("click",()=>action($("adminRefreshBtn"),refresh));
   $("adminCustomersBtn").addEventListener("click",()=>action($("adminCustomersBtn"),showDirectory));
+  $("adminTeamAccountsBtn").addEventListener("click",openTeam);
   document.querySelectorAll("[data-admin-tab]").forEach(button=>button.addEventListener("click",()=>setTab(button.dataset.adminTab)));
   document.querySelectorAll("[data-admin-close]").forEach(button=>button.addEventListener("click",()=>$(button.dataset.adminClose).close()));
   for(const id of ["adminCustomerSearch","adminAttentionFilter","adminEmployeeFilter"])$(id).addEventListener("input",renderCustomers);
@@ -91,18 +114,35 @@ window.createBusinessAdminUI = ({api,getUser,showView,openCustomer,showDirectory
   $("adminCustomerRows").addEventListener("click",async event=>{
     const button=event.target.closest("button");if(!button)return;
     if(button.dataset.adminOpen)await action(button,()=>openCustomer(button.dataset.adminOpen));
+    if(button.dataset.adminAssign)openAssignments(data.customers.find(customer=>customer.id===button.dataset.adminAssign));
     if(button.dataset.adminFollowup){taskCustomer=button.dataset.adminFollowup;$("adminFollowupForm").reset();message("adminFollowupError");renderFollowups();$("adminFollowupDialog").showModal();}
     if(button.dataset.adminReport){reportCustomer=button.dataset.adminReport;$("adminReportWeek").value="";$("adminReportDialog").showModal();await generateReport();}
   });
-  $("adminBulkBtn").addEventListener("click",()=>{employeeChoices("adminBulkEmployees");$("adminBulkSummary").textContent=`${selected.size} selected customer${selected.size===1?"":"s"}`;$("adminBulkMode").value="add";message("adminBulkError");$("adminBulkDialog").showModal();});
+  $("adminBulkBtn").addEventListener("click",()=>openAssignments());
   $("adminBulkForm").addEventListener("submit",event=>{
     event.preventDefault();action(event.submitter,async()=>{
       const employees=checked("adminBulkEmployees"),mode=$("adminBulkMode").value;
       if(!employees.length && mode==="add")throw new Error("Choose at least one employee.");
       if(!employees.length && !window.confirm("Remove all employee assignments from the selected customers?"))return;
-      await api("/api/business/assignments",{method:"PUT",body:JSON.stringify({customerIds:[...selected],employeeIds:employees,mode})});
+      await api("/api/business/assignments",{method:"PUT",body:JSON.stringify({customerIds:assignmentTargets,employeeIds:employees,mode})});
       selected.clear();$("adminBulkDialog").close();await refresh();message("adminNotice","Customer assignments updated.");
     },"adminBulkError");
+  });
+  $("adminEmployeeRows").addEventListener("click",event=>{
+    const button=event.target.closest("[data-assign-employee]");if(!button)return;
+    assignmentEmployee=data.employees.find(employee=>employee.id===button.dataset.assignEmployee);
+    employeeCustomers=new Set(data.customers.filter(customer=>customer.assignments.some(person=>person.id===assignmentEmployee.id)).map(customer=>customer.id));
+    $("adminAssignmentEmployee").textContent=`${assignmentEmployee.name} · ${assignmentEmployee.email}`;$("adminAssignmentSearch").value="";
+    message("adminEmployeeCustomersError");renderEmployeeCustomers();$("adminEmployeeCustomersDialog").showModal();
+  });
+  $("adminAssignmentSearch").addEventListener("input",renderEmployeeCustomers);
+  $("adminAssignmentCustomers").addEventListener("change",event=>{const id=event.target.dataset.employeeCustomer;if(!id)return;if(event.target.checked)employeeCustomers.add(id);else employeeCustomers.delete(id);$("adminAssignmentCount").textContent=`${employeeCustomers.size} customers selected`;});
+  $("adminEmployeeCustomersForm").addEventListener("submit",event=>{
+    event.preventDefault();action(event.submitter,async()=>{
+      if(!assignmentEmployee)return;
+      await api(`/api/business/employees/${encodeURIComponent(assignmentEmployee.id)}/customers`,{method:"PUT",body:JSON.stringify({customerIds:[...employeeCustomers]})});
+      $("adminEmployeeCustomersDialog").close();await refresh();message("adminNotice","Customer assignments saved.");
+    },"adminEmployeeCustomersError");
   });
   $("adminEmployeeRows").addEventListener("submit",event=>{
     event.preventDefault();const form=event.target,id=form.dataset.adminLimit;if(!id)return;
@@ -138,7 +178,7 @@ window.createBusinessAdminUI = ({api,getUser,showView,openCustomer,showDirectory
   $("adminCommitImportBtn").addEventListener("click",()=>action($("adminCommitImportBtn"),async()=>{
     if(!importFile)return;
     const result=await api("/api/business/import",{method:"POST",body:JSON.stringify({...importFile,employeeIds:checked("adminImportEmployees"),commit:true})});
-    importFile=null;$("adminImportForm").reset();$("adminImportPreview").hidden=true;await refresh();message("adminNotice",`${result.created} customers imported; ${result.skipped} duplicate or invalid rows skipped.`);
+    importFile=null;$("adminImportForm").reset();$("adminImportPreview").hidden=true;await refresh();message("adminNotice",`${result.created} customer${result.created===1?"":"s"} imported; ${result.skipped} duplicate or invalid rows skipped.`);
   }));
-  return {show,reset(){generation++;data=null;selected.clear();taskCustomer=null;reportCustomer=null;report=null;importFile=null;$("businessAdminBtn").hidden=true;for(const id of ["adminMetrics","adminCustomerRows","adminEmployeeRows","adminFollowupList","adminReportContent","adminImportRows","adminImportEmployees","adminBulkEmployees"])$(id).replaceChildren();for(const id of ["adminBulkDialog","adminFollowupDialog","adminReportDialog"])if($(id).open)$(id).close();$("adminImportForm").reset();$("adminImportPreview").hidden=true;message("adminNotice");}};
+  return {show,reset(){generation++;data=null;selected.clear();taskCustomer=null;reportCustomer=null;report=null;importFile=null;assignmentTargets=[];assignmentEmployee=null;employeeCustomers.clear();$("businessAdminBtn").hidden=true;for(const id of ["adminMetrics","adminCustomerRows","adminEmployeeRows","adminFollowupList","adminReportContent","adminImportRows","adminImportEmployees","adminBulkEmployees","adminAssignmentCustomers"])$(id).replaceChildren();for(const id of ["adminBulkDialog","adminFollowupDialog","adminReportDialog","adminEmployeeCustomersDialog"])if($(id).open)$(id).close();$("adminImportForm").reset();$("adminImportPreview").hidden=true;message("adminNotice");}};
 };

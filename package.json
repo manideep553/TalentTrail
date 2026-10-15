@@ -3,7 +3,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "test": "node --test accounts.test.js business-admin.test.js business-admin.integration.test.js company-preferences.test.js security.test.js locations.test.js job-search.test.js role-options.test.js job-fit.test.js job-description.test.js jobspipe.test.js jobspipe.integration.test.js fit-meter.test.js experience-options.test.js assessment-cache.test.js launch.test.js job-pagination.test.js job-library.test.js hosting.test.js hosting.integration.test.js billing.test.js billing.integration.test.js owner-stats.test.js",
+    "test": "node --test accounts.test.js business-admin.test.js business-admin.integration.test.js company-preferences.test.js security.test.js locations.test.js job-search.test.js role-options.test.js job-fit.test.js job-description.test.js jobspipe.test.js jobspipe.integration.test.js fit-meter.test.js experience-options.test.js assessment-cache.test.js launch.test.js job-pagination.test.js job-library.test.js hosting.test.js hosting.integration.test.js billing.test.js billing.integration.test.js owner-stats.test.js resume-tailor.test.js resume-tailor.integration.test.js",
     "backup": "node backups.js",
     "owner:accounts": "node owner-accounts.js",
     "start": "node server.js",

@@ -28,12 +28,6 @@ const fields = [
   "remoteOnly"
 ];
 
-const commonWords = new Set([
-  "the", "and", "with", "for", "you", "your", "are", "our", "this", "that", "will",
-  "from", "have", "has", "into", "across", "work", "team", "role", "using", "their",
-  "about", "within", "while", "where", "who", "what", "when", "how", "all", "can"
-]);
-
 const countryHosts = {
   india: {
     indeed: "https://in.indeed.com/jobs",
@@ -928,79 +922,24 @@ function splitLines(value) {
     .filter(Boolean);
 }
 
-function words(value) {
-  return (value.toLowerCase().match(/[a-z][a-z+\-.]{2,}/g) || [])
-    .filter((word) => !commonWords.has(word));
-}
-
-function getKeywords(jobDescription) {
-  const counts = new Map();
-  words(jobDescription).forEach((word) => counts.set(word, (counts.get(word) || 0) + 1));
-  return [...counts.entries()]
-    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .slice(0, 10)
-    .map(([word]) => word);
-}
-
-function scoreText(text, keywords) {
-  const lower = text.toLowerCase();
-  return keywords.reduce((score, keyword) => score + (lower.includes(keyword) ? 1 : 0), 0);
-}
-
-function rankItems(items, keywords, maxItems) {
-  return [...items]
-    .map((item, index) => ({ item, index, score: scoreText(item, keywords) }))
-    .sort((a, b) => b.score - a.score || a.index - b.index)
-    .slice(0, maxItems)
-    .map(({ item }) => item);
-}
-
-function tailorSummary(data, keywords) {
-  const focus = keywords.slice(0, 4).join(", ");
-  const experience = data.totalExperience ? `${data.totalExperience} of experience` : "experience";
-  const base = data.summary || `Professional with ${experience} and a record of delivering measurable results across cross-functional initiatives.`;
-  if (!focus) return base;
-  return `${base} Especially strong in ${focus}, with a practical bias toward clear priorities and measurable impact.`;
-}
-
 function buildResume(data) {
-  const experiences = data.experiences || [];
-  const experienceText = experiences.map((experience) => experience.details).join(" ");
-  const resumeTitle = getPrimaryJobTitle(data);
-  const profileKeywords = [resumeTitle, data.skills, data.technologies, data.experienceSummary, experienceText].filter(Boolean).join(" ");
-  const keywords = getKeywords(profileKeywords);
   const skills = splitList(data.skills);
   const technologies = splitList(data.technologies);
-  const maxSkills = 11;
-  const maxBullets = 4;
-  const rankedSkills = rankItems(skills, keywords, maxSkills);
-  const rankedTechnologies = rankItems(technologies, keywords, maxSkills);
-  const rankedExperiences = experiences.map((experience) => ({
+  const experiences = (data.experiences || []).map((experience) => ({
     ...experience,
-    bullets: rankItems(splitList(experience.details || ""), keywords, maxBullets)
+    bullets: (experience.details || "").split(/\n+/).map(line => line.replace(/^\s*[-*\u2022]\s+/, "").trim()).filter(Boolean)
   }));
-  const matchedKeywordCount = keywords.filter((keyword) => {
-    const haystack = `${data.summary} ${data.skills} ${data.technologies} ${data.experienceSummary} ${experienceText}`.toLowerCase();
-    return haystack.includes(keyword);
-  }).length;
-  const matchScore = keywords.length ? Math.round((matchedKeywordCount / keywords.length) * 100) : 0;
-
   return {
-    keywords,
-    matchScore,
-    focus: keywords.length
-      ? `Prioritized ${keywords.slice(0, 5).join(", ")} based on the target role.`
-      : "Paste a job description to tailor the resume preview.",
-    html: renderResumeHtml(data, rankedSkills, rankedTechnologies, rankedExperiences, keywords),
-    text: renderResumeText(data, rankedSkills, rankedTechnologies, rankedExperiences, keywords)
+    html: renderResumeHtml(data, skills, technologies, experiences),
+    text: renderResumeText(data, skills, technologies, experiences)
   };
 }
 
-function renderResumeHtml(data, skills, technologies, experiences, keywords) {
+function renderResumeHtml(data, skills, technologies, experiences) {
   const name = escapeHtml(data.fullName || "Your Name");
   const headline = escapeHtml(getPrimaryJobTitle(data) || "Job title");
   const contact = escapeHtml(formatContactLine(data) || "Mail | mobile");
-  const summary = escapeHtml(tailorSummary(data, keywords));
+  const summary = escapeHtml(data.summary || "");
   const skillItems = skills.length ? skills : ["Relevant skills will appear here"];
   const technologyItems = technologies.length ? technologies : ["Technologies will appear here"];
   const personalDetails = [
@@ -1040,7 +979,7 @@ function renderResumeHtml(data, skills, technologies, experiences, keywords) {
   `;
 }
 
-function renderResumeText(data, skills, technologies, experiences, keywords) {
+function renderResumeText(data, skills, technologies, experiences) {
   const experienceLines = experiences.flatMap((experience) => [
     formatExperienceTitle(experience),
     formatExperienceDates(experience),
@@ -1055,7 +994,7 @@ function renderResumeText(data, skills, technologies, experiences, keywords) {
     data.packageDetails ? `Expected package: ${data.packageDetails}` : "",
     "",
     "SUMMARY",
-    tailorSummary(data, keywords),
+    data.summary || "",
     "",
     data.experienceSummary ? "EXPERIENCE OVERVIEW" : "",
     data.experienceSummary,
@@ -1122,11 +1061,6 @@ function escapeHtml(value) {
 function updatePreview() {
   const result = buildResume(readForm());
   $("resumePreview").innerHTML = result.html;
-  $("matchScore").textContent = `${result.matchScore}%`;
-  $("focusLine").textContent = result.focus;
-  $("keywordChips").innerHTML = result.keywords.length
-    ? result.keywords.map((keyword) => `<span class="chip">${escapeHtml(keyword)}</span>`).join("")
-    : `<span class="chip">No keywords yet</span>`;
   return result;
 }
 
@@ -1479,6 +1413,7 @@ function renderJobSearchResults(search, fallbackMessage = "", appendFrom = 0) {
           ${window.jobLibrary.isApplied(state)?`<span class="already-applied-note">Already applied${state?.appliedName?` by ${escapeHtml(state.appliedName)}`:""}${state?.appliedAt?` · ${escapeHtml(state.appliedAt.slice(0,10))}`:""}</span>`:""}
           <button type="button" class="icon-button job-save" data-save-job="${index}" aria-label="${state?.saved ? "Unsave" : "Save"} job" title="${state?.saved ? "Unsave" : "Save"} job" aria-pressed="${Boolean(state?.saved)}"><i data-lucide="bookmark"></i></button>
           <button type="button" class="icon-button job-hide" data-hide-job="${index}" aria-label="${state?.hidden ? "Restore" : "Hide"} job" title="${state?.hidden ? "Restore" : "Hide"} job"><i data-lucide="${state?.hidden ? "eye" : "eye-off"}"></i></button>
+          <button type="button" class="icon-button" data-tailor-job="${index}" aria-label="Tailor resume for ${escapeHtml(job.title)}" title="Tailor resume"><i data-lucide="file-pen-line"></i></button>
           <a class="apply-link" href="${escapeHtml(window.safeLinks.postingUrl(job.url) || '#')}" aria-label="Apply to ${escapeHtml(job.title)}" title="Apply" target="_blank" rel="noopener noreferrer">${escapeHtml(job.applyLabel || "Apply")}<i data-lucide="arrow-up-right"></i></a>
         </div>
       </div>
@@ -1684,6 +1619,9 @@ $("previousJobsPageBtn").addEventListener("click", () => goToJobPage(currentJobs
 $("nextJobsPageBtn").addEventListener("click", () => goToJobPage(currentJobsPage + 1));
 
 function bindJobToggles() {
+  document.querySelectorAll("[data-tailor-job]").forEach(button => button.addEventListener("click", () => {
+    window.portal?.tailorResume(currentJobSearch.jobs[Number(button.dataset.tailorJob)]);
+  }));
   document.querySelectorAll("[data-applied-job]").forEach(checkbox => {
     checkbox.addEventListener("change", async () => {
       const generation = workspaceGeneration;
@@ -1778,9 +1716,9 @@ function downloadHtml() {
 }
 
 const tabHeadings = {
-  profile: ["PROFILE", "The person behind the resume", "01 / 03"],
-  experience: ["EXPERIENCE", "Your professional journey", "02 / 03"],
-  search: ["SEARCH PREFERENCES", "Find your next opportunity", "03 / 03"]
+  profile: ["PROFILE", "Personal details", "01 / 03"],
+  experience: ["EXPERIENCE", "Work experience", "02 / 03"],
+  search: ["SEARCH PREFERENCES", "Job search preferences", "03 / 03"]
 };
 document.querySelectorAll(".tab").forEach((tab, index, tabs) => {
   tab.addEventListener("click", () => {

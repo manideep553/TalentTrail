@@ -6,4 +6,13 @@ function ollamaFetch(base, route, options = {}, fetchImpl = fetch) {
   return fetchImpl(`${origin}${route}`, {...options, redirect:"error", signal:options.signal || AbortSignal.timeout(5000),
     headers:{...options.headers, ...(token ? {Authorization:`Bearer ${token}`} : {})}});
 }
-module.exports = {ollamaFetch};
+async function resolveModel(base, configured = process.env.OLLAMA_MODEL) {
+  if (configured?.trim()) return configured.trim();
+  const response=await ollamaFetch(base,"/api/tags");
+  if (!response.ok) throw new Error("Models unavailable");
+  const models=(await response.json()).models || [];
+  const model=models.find(item=>/qwen.*instruct|llama3\.2|mistral|gemma/i.test(item.name))?.name || models[0]?.name;
+  if (!model) throw new Error("No model installed");
+  return model;
+}
+module.exports = {ollamaFetch,resolveModel};

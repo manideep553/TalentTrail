@@ -1,8 +1,12 @@
 # Business Customer Assignments
 
+Employees created from Manage accounts sign in with the email and password set by the admin. Sign-in automatically identifies their stored account type; no account-type selection is needed. Employee access remains limited to assigned customers. Customer directory entries are profiles, not employee login accounts.
+
 ## Admin Operations
 
-Business admins now land on Operations when no customer workspace is selected. The Customers page also has an Admin operations link. All `/api/business/*` endpoints require the business admin's session; mutations additionally require CSRF verification. Employees and personal customers cannot access these screens or endpoints.
+Business admins now land on Business overview when no customer workspace is selected. The customer directory also has an Admin operations link. All `/api/business/*` endpoints require the business admin's session; mutations additionally require CSRF verification. Employees and personal customers cannot access these screens or endpoints.
+
+Customer rows have a visible Assign employees action with existing employees preselected. Admins can select several customers and use Assign selected. Team & search usage also has Assign customers beside each active employee, with searchable customer checkboxes and existing customers preselected. Saving that employee's list preserves all other employees' assignments. Employees see their assigned customers on their next directory refresh.
 
 - Customers & follow-ups: filter by assigned employee, name/email/phone, overdue actions, missing resume fields, inactivity, or unassigned customers. Missing fields are summary, technologies/skills, and experience entries with role, company, start date and details. An absent end date is treated as a current role. No recent work means no recorded work in seven days (or none ever recorded).
 - Last worked records profile edits, job updates, completed follow-ups and successful searches, with existing posting activity as a fallback. Opening the directory, changing assignments and creating a follow-up do not mark a customer as worked. Older profile edits without activity records cannot be reconstructed.

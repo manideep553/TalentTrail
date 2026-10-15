@@ -1,8 +1,18 @@
 const fs = require("node:fs");
+const nativeFetch = global.fetch;
 global.fetch = async (url, options) => {
   if (String(url).endsWith("/api/tags")) return Response.json({ models: [{ name: "fixture-model" }] });
   if (String(url).endsWith("/api/generate")) {
     fs.appendFileSync(process.env.TEST_AI_LOG, "generation\n");
+    const input = JSON.parse(options.body);
+    if (input.prompt.startsWith("RESUME_TAILOR_V1")) {
+      if (process.env.TEST_LIVE_RESUME_AI === "1") return nativeFetch(url, options);
+      const {source} = JSON.parse(input.prompt.split("DATA:\n")[1]);
+      if (process.env.TEST_TAILOR_DELAY) await new Promise(resolve=>setTimeout(resolve, Number(process.env.TEST_TAILOR_DELAY)));
+      return Response.json({response:JSON.stringify({summary:{text:`Software engineer. ${source.summary}`, evidence:source.summary},
+        experiences:source.experiences.filter(item=>item.details).map(item=>({index:item.index, text:`- ${item.details}`, evidence:item.details})),
+        skillOrder:source.skills.map((_,i)=>i).reverse(), technologyOrder:source.technologies.map((_,i)=>i).reverse()})});
+    }
     const dimension = { status: "unknown", reason: "Insufficient evidence", jobEvidence: "", candidateEvidence: "" };
     return Response.json({ response: JSON.stringify({ experience: dimension, technologies: dimension, role: dimension, requirements: dimension,
       minimumYears: 3, minimumYearsEvidence: "3 years of experience", technologyChecks: [] }) });

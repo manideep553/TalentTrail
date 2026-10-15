@@ -7,6 +7,7 @@ const { createRateLimiter } = require("./security");
 const { postingUrl } = require("./safe-links");
 const { effectiveYears } = require("./experience-options");
 const { postingKey, cleanJob, statuses: applicationStatuses } = require("./job-library");
+const { reviewedProfile } = require("./resume-tailor");
 const { promisify } = require("node:util");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -315,7 +316,7 @@ function createAccounts({ directory, sendJson, readJsonBody, cancelCustomerBilli
         const body = await readJsonBody(request);
         const accountEmail = email(body.email);
         const role = body.role;
-        if (!["customer", "business"].includes(role)) fail(400, "Choose Customer or Business.");
+        if (pathname.endsWith("register") && !["customer", "business"].includes(role)) fail(400, "Choose Customer or Business.");
         const password = typeof body.password === "string" ? body.password : "";
         if (password.length < 8 || password.length > 128) fail(400, "Use a password between 8 and 128 characters.");
         const attemptKey = `${request.socket.remoteAddress}:${accountEmail}`;
@@ -345,10 +346,11 @@ function createAccounts({ directory, sendJson, readJsonBody, cancelCustomerBilli
           attempts.set(attemptKey, { count: (attempt?.count || 0) + 1, until: attempt?.until || Date.now() + 600000 });
           const stored = db.prepare("SELECT * FROM users WHERE email = ?").get(accountEmail);
           const actual = await deriveKey(password, stored?.salt || "missing-account-salt", 64);
-          if (!stored || !timingSafeEqual(actual, Buffer.from(stored.password_hash, "hex")) || stored.role !== role || stored.disabled) {
-            fail(401, "Email, password, or account type is incorrect.");
+          const current=stored?db.prepare("SELECT * FROM users WHERE id=?").get(stored.id):null;
+          if (!stored || !timingSafeEqual(actual, Buffer.from(stored.password_hash, "hex")) || !current || current.disabled || current.password_hash!==stored.password_hash) {
+            fail(401, "Email or password is incorrect, or this account is inactive.");
           }
-          user = userView(stored);
+          user = userView(current);
           attempts.delete(attemptKey);
         }
         const csrf = startSession(user, request, response);
@@ -519,6 +521,7 @@ function createAccounts({ directory, sendJson, readJsonBody, cancelCustomerBilli
           let version;
           let name;
           if (versionMatch[2]) {
+            if (body.tailoring !== undefined) fail(400, "Save a tailored resume as a new version.");
             version = db.prepare("SELECT * FROM resume_versions WHERE customer_id = ? AND id = ?").get(customer.id, versionMatch[2]);
             if (!version) fail(404, "Resume version not found.");
             if (body.name !== undefined) name = versionName(body.name);
@@ -533,7 +536,7 @@ function createAccounts({ directory, sendJson, readJsonBody, cancelCustomerBilli
           try {
             const now = new Date().toISOString();
             if (!version) {
-              version = {id:randomUUID(), profile:current.profile};
+              version = {id:randomUUID(), profile:body.tailoring === undefined ? current.profile : JSON.stringify(cleanProfile(reviewedProfile(JSON.parse(current.profile), body.tailoring)))};
               db.prepare("INSERT INTO resume_versions VALUES (?, ?, ?, ?, ?)").run(customer.id, version.id, name, version.profile, now);
             } else if (name) db.prepare("UPDATE resume_versions SET name = ?, updated_at = ? WHERE customer_id = ? AND id = ?").run(name, now, customer.id, version.id);
             if (!versionMatch[2] || body.activate === true) {
@@ -541,6 +544,7 @@ function createAccounts({ directory, sendJson, readJsonBody, cancelCustomerBilli
               db.prepare("UPDATE customers SET resume_version_id = ?, profile = ?, name = ?, email = ?, region = ?, revision = revision + 1 WHERE id = ?")
                 .run(version.id, version.profile, string(profile.fullName) || current.name, profile.email ? email(profile.email) : current.email, string(profile.profileRegion) || current.region, customer.id);
             } else db.prepare("UPDATE customers SET revision = revision + 1 WHERE id = ?").run(customer.id);
+            if (body.tailoring !== undefined) businessAdmin.work(user, customer.id, "profile_updated");
             db.exec("COMMIT");
           } catch (error) { db.exec("ROLLBACK"); throw error; }
           sendJson(response, versionMatch[2] ? 200 : 201, {ok:true, customer:customerView(customerForUser(user, customer.id)), versions:resumeVersions(customer)}); return;

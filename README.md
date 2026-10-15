@@ -25,6 +25,48 @@ resume extraction and job-fit review. `OLLAMA_BASE_URL` must point to the runnin
 Ollama instance (normally `http://127.0.0.1:11434`). Model requests disable thinking
 for concise structured output. A second port is not needed to switch models.
 
+## Role-specific resume drafts
+
+Use the file-and-pen **Tailor resume** action on a job posting. The backend reads
+the selected customer's saved resume and the posting description, then asks local
+Ollama for summary and experience wording and a relevant ordering of existing
+skills. Review/edit the suggestions, deselect unwanted changes, and choose
+**Save new version**. The original version is preserved. The saved draft becomes
+the selected resume and can be copied, downloaded as HTML, or printed to PDF.
+
+Titles, employers, employment dates and contact details are not changed by this
+flow. Added skills are rejected; unsupported source quotes and numeric claims are
+omitted. These checks do not establish semantic accuracy: a person must still
+review the wording. Draft generation does not submit an application or upload a
+resume to an employer. A posting description and existing summary or work details
+are required. Oversized inputs are rejected rather than silently truncated.
+
+`OLLAMA_RESUME_MODEL` optionally selects another installed model for drafting;
+otherwise `OLLAMA_MODEL` is used. No cloud AI API key is needed for local Ollama.
+Requests share the bounded AI queue. Identical pending drafts are coalesced and
+up to 32 completed drafts are cached in server memory for 15 minutes, keyed by
+customer, selected resume content, posting content, endpoint and model. Editing
+the resume or posting invalidates reuse; stale drafts cannot overwrite newer
+profiles. The cache is not persisted across server restarts. Configured models
+skip the extra model-discovery request during matching and tailoring. Fresh
+generation still takes time; cache hits do not require model inference.
+
+### Llama 3.1 8B: Built with Llama
+
+To use Llama for resume drafts while keeping the smaller model for extraction
+and job matching, install it with `ollama pull llama3.1:8b`, then set
+`OLLAMA_RESUME_MODEL=llama3.1:8b` in the server environment and restart the app.
+To use it for every AI task, set `OLLAMA_MODEL=llama3.1:8b` as well. Llama's
+larger model does not guarantee faster responses; benchmark your own workloads.
+No model weights are bundled with this repository.
+
+Llama 3.1 is licensed under the Llama 3.1 Community License, Copyright (c) Meta
+Platforms, Inc. All Rights Reserved. Review the
+[Community License](https://github.com/meta-llama/llama-models/blob/main/models/llama3_1/LICENSE)
+and [Acceptable Use Policy](https://github.com/meta-llama/llama-models/blob/main/models/llama3_1/USE_POLICY.md)
+before deployment or redistribution. Commercial use is subject to those terms,
+including attribution, redistribution and applicable scale restrictions.
+
 ## Accounts
 
 Choose Customer or Business, then create an account on first use.

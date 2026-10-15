@@ -67,6 +67,7 @@ test("admin dashboard, import, batch assignments and follow-ups enforce tenant a
 });
 
 test("weekly reports distinguish opened postings from submitted records and profile updates count as work",async t=>{
+  t.mock.timers.enable({apis:["Date"],now:Date.UTC(2026,9,15,12)});
   const f=await fixture(t),cookie=f.admin.cookie;
   const customer=(await f.call("/api/customers","POST",{name:"Person",email:"person@ops.test",region:"India"},cookie)).data.customer;
   const path=`/api/customers/${customer.id}`;
@@ -74,12 +75,34 @@ test("weekly reports distinguish opened postings from submitted records and prof
   const one={title:"Engineer",company:"Example",url:"https://example.test/jobs/1"},two={...one,url:"https://example.test/jobs/2"};
   await f.call(path+"/applications","POST",one,cookie);
   await f.call(path+"/jobs","PUT",{job:two,status:"applied"},cookie);
+  // Reports use an exclusive cutoff; records must precede the report instant.
+  t.mock.timers.tick(1);
   const result=await f.call(`/api/business/customers/${customer.id}/report`,"GET",{},cookie);
   assert.equal(result.status,200);assert.equal(result.data.opened,1);assert.equal(result.data.applications.length,1);assert.equal(result.data.applications[0].url,two.url);assert.equal(result.data.work.profile_updated,1);assert.deepEqual(result.data.missing,[]);
   assert.ok(result.data.lastWorkedAt);
   assert.equal((await f.call(`/api/business/customers/${customer.id}/report?week=2026-02-31`,"GET",{},cookie)).status,400);
   assert.equal((await f.call(`/api/business/customers/${customer.id}/report?week=2020-01-01`,"GET",{},cookie)).data.applications.length,0);
   assert.equal((await f.call(`/api/business/customers/${customer.id}/report`,"GET",{},f.other.cookie)).status,404);
+});
+
+test("employee customer assignment replaces only that employee's customers and rejects cross-business changes atomically",async t=>{
+  const f=await fixture(t),cookie=f.admin.cookie,eid=f.employee.data.user.id;
+  const second=(await f.call("/api/employees","POST",{name:"Second recruiter",email:"second@ops.test",password:"password-123"},cookie)).data.employee;
+  const create=(email,session=cookie)=>f.call("/api/customers","POST",{name:email,email,region:"India"},session);
+  const first=(await create("first@ops.test")).data.customer,other=(await create("second@ops.test")).data.customer;
+  const foreign=(await create("foreign@ops.test",f.other.cookie)).data.customer;
+  await f.call("/api/business/assignments","PUT",{customerIds:[first.id],employeeIds:[eid,second.id],mode:"add"},cookie);
+  const endpoint=`/api/business/employees/${eid}/customers`;
+  assert.equal((await f.call(endpoint,"PUT",{customerIds:[other.id]},f.employee.cookie)).status,403);
+  assert.equal((await f.call(endpoint,"PUT",{customerIds:[other.id,foreign.id]},cookie)).status,404);
+  assert.deepEqual((await f.call(`/api/customers/${first.id}`,"GET",{},cookie)).data.customer.assignments.map(a=>a.id).sort(),[eid,second.id].sort());
+  assert.equal((await f.call(endpoint,"PUT",{customerIds:[other.id]},cookie)).status,200);
+  assert.deepEqual((await f.call(`/api/customers/${first.id}`,"GET",{},cookie)).data.customer.assignments.map(a=>a.id),[second.id]);
+  assert.deepEqual((await f.call("/api/customers","GET",{},f.employee.cookie)).data.customers.map(c=>c.id),[other.id]);
+  f.restart();
+  assert.deepEqual((await f.call("/api/customers","GET",{},f.employee.cookie)).data.customers.map(c=>c.id),[other.id]);
+  assert.equal((await f.call(endpoint,"PUT",{customerIds:[]},cookie)).status,200);
+  assert.equal((await f.call("/api/customers","GET",{},f.employee.cookie)).data.customers.length,0);
 });
 
 test("Excel import preserves text phones, validates formulas and rejects excessive rows",async()=>{

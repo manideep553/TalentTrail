@@ -135,6 +135,18 @@ function createBusinessAdmin({db, requireUser, customerForUser, readJsonBody, se
       db.prepare("INSERT INTO employee_search_limits VALUES(?,?) ON CONFLICT(employee_id) DO UPDATE SET daily_limit=excluded.daily_limit").run(limit[1],body.dailyLimit);
       return sendJson(response,200,{ok:true});
     }
+    const employeeCustomers=pathname.match(/^\/api\/business\/employees\/([^/]+)\/customers$/);
+    if(employeeCustomers && request.method==="PUT") {
+      employeeIds(user,[employeeCustomers[1]]);
+      if(!Array.isArray(body.customerIds) || body.customerIds.length>500 || body.customerIds.some(id=>typeof id!=="string"))fail(400,"Choose up to 500 customers.");
+      transaction(()=>{
+        const ids=[...new Set(body.customerIds)];
+        for(const id of ids)customerForUser(user,id);
+        db.prepare("DELETE FROM customer_assignments WHERE employee_id=?").run(employeeCustomers[1]);
+        for(const id of ids)db.prepare("INSERT INTO customer_assignments VALUES(?,?)").run(id,employeeCustomers[1]);
+      });
+      return sendJson(response,200,{ok:true});
+    }
     const taskPath=pathname.match(/^\/api\/business\/customers\/([^/]+)\/followups(?:\/([^/]+))?$/);
     if(taskPath) {
       const customer=customerForUser(user,taskPath[1]);

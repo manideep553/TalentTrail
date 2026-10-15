@@ -3,6 +3,7 @@
   let user = null;
   let customers = [];
   let activeCustomer = null;
+  let applicationRecords = [];
   let registration = false;
   let selectionVersion = 0;
   let csrf = "";
@@ -10,6 +11,7 @@
   let resumeVersions = [];
   let versionBusy = false;
   let renamingVersion = false;
+  let tailorContext = null;
   let pendingEmployee = null;
   let lastInteraction = Date.now();
   let lastActivityBroadcast = 0;
@@ -26,7 +28,7 @@
   const role = () => document.querySelector('input[name="accountType"]:checked').value;
   const draftKey = id => `resumeDraft:${user.id}:${id}:${activeCustomer?.resumeVersionId || "default"}`;
   const selectionKey = () => `resumeSelection:${user.id}`;
-  const adminOperations=window.createBusinessAdminUI({api,getUser:()=>user,showView,openCustomer,showDirectory,flushProfile});
+  const adminOperations=window.createBusinessAdminUI({api,getUser:()=>user,showView,openCustomer,showDirectory,flushProfile,openTeam:()=>byId("teamAccountsBtn").click()});
 
   function stored(key) {
     try { return sessionStorage.getItem(key); } catch { return null; }
@@ -39,11 +41,38 @@
     if (saveState) clearTimeout(saveState.timer);
     saveState = null;
   }
-  function saveStatus(message) { byId("profileSaveStatus").textContent = message; }
+  function saveStatus(message) {
+    byId("profileSaveStatus").textContent = message;
+    byId("workspaceSaveStatus").textContent = message;
+    byId("workspaceSaveStatus").classList.toggle("is-saved", message === "All changes saved");
+    if (message === "All changes saved") errorAt("profileSaveError");
+  }
+  function profileSections(profile = {}) {
+    const has = value => Boolean(String(value ?? "").trim());
+    const experiences = (Array.isArray(profile.experiences) ? profile.experiences : []).filter(item => item && [item.title,item.company,item.startDate,item.details].some(has));
+    const name = has(profile.firstName) || has(profile.fullName);
+    const contact = [[name,"firstName"],[has(profile.email),"email"],[has(profile.mobile),"mobile"],[has(profile.profileRegion),"profileRegion"]];
+    return [
+      {label:"Contact details", tab:"profile", field:contact.find(([complete])=>!complete)?.[1] || "firstName", complete:contact.every(([complete])=>complete), detail:"Name, email, phone & location"},
+      {label:"Resume & skills", tab:"profile", field:!has(profile.summary)?"summary":!has(profile.technologies)?"technologies":"skills", complete:has(profile.summary) && (has(profile.skills) || has(profile.technologies)), detail:"Summary and skills or technologies"},
+      {label:"Work experience", tab:"experience", field:"addExperienceBtn", complete:experiences.length>0 && experiences.every(item=>[item.title,item.company,item.startDate,item.details].every(has)), detail:"Role, company, dates & details"},
+      {label:"Job preferences", tab:"search", field:!has(profile.country)?"countrySearch":"jobTitles", complete:has(profile.country) && (has(profile.roleCategories) || has(profile.jobTitles)), detail:"Preferred roles & country"}
+    ];
+  }
+  function renderProfileOverview(profile) {
+    if (!activeCustomer) return;
+    const sections = profileSections(profile);
+    const complete = sections.filter(section=>section.complete).length;
+    byId("profileCompletion").value = complete;
+    byId("profileCompletionLabel").textContent = `${complete} of ${sections.length} sections complete`;
+    byId("profileChecklist").innerHTML = sections.map(section=>`<button type="button" class="profile-check ${section.complete?"complete":""}" data-profile-tab="${section.tab}" data-profile-field="${section.field}"><i data-lucide="${section.complete?"circle-check":"circle-dashed"}"></i><span><strong>${section.label}</strong><small>${section.complete?"Complete":section.detail}</small></span><i data-lucide="chevron-right"></i></button>`).join("");
+    renderIcons();
+  }
   function updateCustomerContext(customer) {
     activeCustomer = customer;
-    byId("customerContextName").textContent = `Managing ${customer.name}`;
-    byId("customerContextRegion").textContent = customer.region;
+    byId("workspaceAvatar").textContent = customer.name.split(/\s+/).filter(Boolean).slice(0,2).map(part=>part[0]).join("").toUpperCase();
+    byId("workspaceContact").innerHTML = `${customer.email?`<a href="mailto:${encodeURIComponent(customer.email)}"><i data-lucide="mail"></i>${safe(customer.email)}</a>`:""}${customer.mobile?`<a href="tel:${safe(customer.mobile.replace(/[^+\d]/g,""))}"><i data-lucide="phone"></i>${safe(customer.mobile)}</a>`:""}${customer.region?`<span><i data-lucide="map-pin"></i>${safe(customer.region)}</span>`:""}`;
+    renderProfileOverview(window.resumeWorkspace.read());
     if (user?.role === "business") {
       byId("workspaceHeading").textContent = customer.name;
       byId("jobBoardTitle").textContent = `Roles for ${customer.name}`;
@@ -79,7 +108,10 @@
         saveStatus("All changes saved");
       }
     })().catch(error => {
-      if (saveState === state) saveStatus("Not saved. Retry with Save profile.");
+      if (saveState === state) {
+        saveStatus("Not saved. Retry with Save profile.");
+        errorAt("profileSaveError", error.message);
+      }
       throw error;
     }).finally(() => { state.request = null; });
     return state.request;
@@ -87,6 +119,7 @@
   function queueProfileSave(profile) {
     const state = saveState;
     if (!state || !activeCustomer) return;
+    renderProfileOverview(profile);
     const snapshot = JSON.stringify(profile);
     if (snapshot === state.latest) return;
     state.latest = snapshot;
@@ -123,6 +156,7 @@
     window.scrollTo(0, 0);
   }
   function showSignedOut(clearDrafts = true) {
+    closeTailor();
     adminOperations.reset();
     stopAutosave();
     if (clearDrafts) try {
@@ -132,6 +166,7 @@
     user = null;
     activeCustomer = null;
     customers = [];
+    applicationRecords = [];
     csrf = "";
     window.resumeWorkspace.load();
     byId("customerRows").replaceChildren();
@@ -166,6 +201,7 @@
     showView("authView");
   }
   function updateAuthForm() {
+    byId("authAccountPicker").hidden = !registration;
     byId("authHeading").textContent = registration ? "Create your account" : "Welcome back";
     byId("authNameField").hidden = !registration;
     byId("authName").required = registration;
@@ -181,23 +217,30 @@
   function renderDirectory() {
     const search = byId("customerSearch").value.toLowerCase().trim();
     const phoneSearch=/^[+\d\s().-]+$/.test(search)?search.replace(/\D/g,""):"";
-    const filtered = customers.filter(customer => [customer.name, customer.email, customer.mobile, customer.region].join(" ").toLowerCase().includes(search)
-      || Boolean(phoneSearch && String(customer.mobile || "").replace(/\D/g,"").includes(phoneSearch)));
+    const completeness = customer => profileSections(customer.profile).filter(section=>section.complete).length;
+    const submitted = customer => ["applied", "interview", "offer", "rejected"].reduce((sum,key)=>sum+(customer.progress?.[key] || 0),0);
+    const filter = byId("customerProfileFilter").value;
+    const filtered = customers.filter(customer => ([customer.name, customer.email, customer.mobile, customer.region].join(" ").toLowerCase().includes(search)
+      || Boolean(phoneSearch && String(customer.mobile || "").replace(/\D/g,"").includes(phoneSearch)))
+      && (filter === "all" || (filter === "complete" ? completeness(customer) === 4 : completeness(customer) < 4)));
+    const sort = byId("customerSort").value;
+    filtered.sort((a,b)=>(sort === "attention" ? completeness(a)-completeness(b) : sort === "applied" ? submitted(b)-submitted(a) : 0) || a.name.localeCompare(b.name));
     byId("customerCount").textContent = `${filtered.length} customer${filtered.length === 1 ? "" : "s"}`;
     const totals = filtered.reduce((sum, customer) => {
-      for (const key of ["saved", "applied"]) sum[key] += customer.progress?.[key] || 0;
+      sum.saved += customer.progress?.saved || 0;
+      sum.applied += submitted(customer);
       return sum;
     }, { saved: 0, applied: 0 });
     byId("businessProgress").innerHTML = Object.entries(totals).map(([key, count]) => `<div><strong>${count}</strong><span>${{saved:"Saved jobs",applied:"Applied"}[key]}</span></div>`).join("");
     byId("customerRows").innerHTML = filtered.map(customer => `
-      <tr><td><div class="customer-identity"><span class="customer-avatar">${safe(customer.name.slice(0, 1).toUpperCase())}</span><div><strong>${safe(customer.name)}</strong><a class="customer-email" href="mailto:${encodeURIComponent(customer.email)}">${safe(customer.email)}</a>${customer.mobile?`<span class="customer-phone">${safe(customer.mobile)}</span>`:""}</div></div></td>
-      <td><span class="region-label"><i data-lucide="map-pin"></i>${safe(customer.region)}</span><p class="assignment-names">${(customer.assignments || []).map(person=>safe(person.name)).join(", ") || "Unassigned"}</p>${user?.isAdmin?`<button class="plain-button" type="button" data-assign-customer="${safe(customer.id)}" aria-label="Assign employees to ${safe(customer.name)}"><i data-lucide="user-round-plus"></i>Assign</button>`:""}</td>
-      <td><div class="customer-progress">${["saved", "applied"].map(key => `<span>${safe({saved:"Saved",applied:"Applied"}[key])}<strong>${customer.progress?.[key] || 0}</strong></span>`).join("")}</div></td>
-      <td><details class="customer-applications"><summary>${(customer.applications || []).length} recent</summary>${(customer.applications || []).map(item => `<div><a href="${safe(window.safeLinks.postingUrl(item.url) || '#')}" target="_blank" rel="noopener noreferrer">${safe(item.title)}</a><p>${safe(item.company)} · ${safe(item.status)}</p></div>`).join("") || '<p>No tracked applications</p>'}</details></td>
-      <td><button class="secondary open-customer" data-customer-id="${safe(customer.id)}" aria-label="Open ${safe(customer.name)}"><span>Open profile</span><i data-lucide="arrow-up-right"></i></button></td></tr>`).join("");
+      <tr><td class="directory-identity-cell"><div class="customer-identity"><span class="customer-avatar">${safe(customer.name.slice(0, 1).toUpperCase())}</span><div><strong>${safe(customer.name)}</strong><a class="customer-email" href="mailto:${encodeURIComponent(customer.email)}">${safe(customer.email)}</a>${customer.mobile?`<span class="customer-phone">${safe(customer.mobile)}</span>`:""}<span class="directory-completion ${completeness(customer)===4?"complete":""}">${completeness(customer)} / 4 sections complete</span></div></div></td>
+      <td data-label="Location & employees"><span class="region-label"><i data-lucide="map-pin"></i>${safe(customer.region)}</span><p class="assignment-names">${(customer.assignments || []).map(person=>safe(person.name)).join(", ") || "Unassigned"}</p>${user?.isAdmin?`<button class="plain-button" type="button" data-assign-customer="${safe(customer.id)}" aria-label="Assign employees to ${safe(customer.name)}"><i data-lucide="user-round-plus"></i>Assign employees</button>`:""}</td>
+      <td data-label="Progress"><div class="customer-progress">${["saved", "applied"].map(key => `<span>${safe({saved:"Saved",applied:"Applied"}[key])}<strong>${key === "applied" ? submitted(customer) : customer.progress?.[key] || 0}</strong></span>`).join("")}</div></td>
+      <td data-label="Applications"><details class="customer-applications"><summary>${(customer.applications || []).length} recent</summary>${(customer.applications || []).map(item => `<div><a href="${safe(window.safeLinks.postingUrl(item.url) || '#')}" target="_blank" rel="noopener noreferrer">${safe(item.title)}</a><p>${safe(item.company)} · ${safe(item.status)}</p></div>`).join("") || '<p>No tracked applications</p>'}</details></td>
+      <td class="directory-actions-cell"><button class="secondary open-customer" data-customer-id="${safe(customer.id)}" aria-label="Edit ${safe(customer.name)}"><i data-lucide="pencil"></i><span>Edit profile</span></button></td></tr>`).join("");
     byId("customerEmpty").hidden = filtered.length > 0;
-    byId("customerEmptyHeading").textContent = search ? "No matching customers" : "No customers yet";
-    byId("customerEmptyText").textContent = search ? "No customers match this search." : "Your customer directory is empty.";
+    byId("customerEmptyHeading").textContent = search || filter !== "all" ? "No matching customers" : "No customers yet";
+    byId("customerEmptyText").textContent = search || filter !== "all" ? "No customers match the current search and profile status." : "Your customer directory is empty.";
     document.querySelectorAll("[data-customer-id]").forEach(button => {
       button.addEventListener("click", async () => {
         button.disabled = true;
@@ -259,11 +302,27 @@
       return {...record, job};
     }));
     const totals = window.jobLibrary.progress(result.records);
-    byId("personalProgressTotals").innerHTML = ["saved", "opened", "applied"].map(key => `<div><strong>${totals[key]}</strong><span>${{saved:"Saved jobs",opened:"Opened",applied:"Applied"}[key]}</span></div>`).join("");
-    const applications = result.records.filter(record => record.status);
+    totals.applied = result.records.filter(record=>window.jobLibrary.isApplied(record)).length;
+    byId("personalProgressTotals").innerHTML = ["saved", "opened", "applied"].map(key => `<button type="button" data-progress-view="${key}"><i data-lucide="${{saved:"bookmark",opened:"eye",applied:"send"}[key]}"></i><strong>${totals[key]}</strong><span>${{saved:"Saved jobs",opened:"Opened",applied:"Applied"}[key]}</span><i data-lucide="arrow-up-right"></i></button>`).join("");
+    applicationRecords = result.records.filter(record => record.status);
+    renderApplicationHistory();
+    renderIcons();
+    if (user?.role === "business") await loadBusinessActivity(customerId);
+  }
+  function renderApplicationHistory() {
+    const customerId = activeCustomer?.id;
+    if (!customerId) return;
+    const query = byId("applicationSearch").value.trim().toLowerCase();
+    const status = byId("applicationStatusFilter").value;
+    const days = byId("applicationDateFilter").value;
+    const cutoff = days === "all" ? 0 : Date.now() - Number(days)*86400000;
+    const applications = applicationRecords.filter(record => `${record.job.title} ${record.job.company}`.toLowerCase().includes(query)
+      && (status === "all" || (status === "applied" ? window.jobLibrary.isApplied(record) : record.status === status))
+      && (!cutoff || Date.parse(record.updatedAt) >= cutoff)).sort((a,b)=>Date.parse(b.updatedAt)-Date.parse(a.updatedAt));
+    byId("applicationCount").textContent = `${applications.length} of ${applicationRecords.length} postings`;
     byId("applicationHistory").innerHTML = applications.length ? applications.map((record, index) => `
       <div class="application-item"><div><a href="${safe(window.safeLinks.postingUrl(record.job.url) || '#')}" target="_blank" rel="noopener noreferrer">${safe(record.job.title)}</a><p>${safe(record.job.company)}</p></div>
-      <div><label class="sr-only" for="application-stage-${index}">Stage for ${safe(record.job.title)}</label><select id="application-stage-${index}" data-application-index="${index}">${window.jobLibrary.statuses.map(status => `<option value="${status}" ${status === record.status ? "selected" : ""}>${{opened:"Opened",applied:"Applied",interview:"Interview",offer:"Offer",rejected:"Rejected"}[status]}</option>`).join("")}</select><time>${safe(new Date(record.updatedAt).toLocaleDateString())}</time></div></div>`).join("") : '<p class="muted">No applications tracked yet.</p>';
+      <div><label class="sr-only" for="application-stage-${index}">Stage for ${safe(record.job.title)}</label><select id="application-stage-${index}" data-application-index="${index}">${window.jobLibrary.statuses.map(status => `<option value="${status}" ${status === record.status ? "selected" : ""}>${{opened:"Opened",applied:"Applied",interview:"Interview",offer:"Offer",rejected:"Rejected"}[status]}</option>`).join("")}</select><time datetime="${safe(record.updatedAt)}">${safe(new Date(record.updatedAt).toLocaleDateString())}</time></div></div>`).join("") : `<p class="application-empty">${applicationRecords.length?"No postings match these filters.":"No applications tracked yet."}</p>`;
     byId("applicationHistory").querySelectorAll("[data-application-index]").forEach(select => select.addEventListener("change", async () => {
       const record = applications[Number(select.dataset.applicationIndex)];
       select.disabled = true;
@@ -273,8 +332,35 @@
       } catch (error) { select.value = record.status; showToast(error.message); }
       finally { select.disabled = false; }
     }));
-    if (user?.role === "business") await loadBusinessActivity(customerId);
   }
+  byId("applicationSearch").addEventListener("input", renderApplicationHistory);
+  for (const id of ["applicationStatusFilter", "applicationDateFilter"]) byId(id).addEventListener("change", renderApplicationHistory);
+  byId("personalProgressTotals").addEventListener("click", event => {
+    const button = event.target.closest("[data-progress-view]");
+    if (!button) return;
+    const view = button.dataset.progressView;
+    if (view === "opened") {
+      byId("applicationSearch").value = "";
+      byId("applicationDateFilter").value = "all";
+      byId("applicationStatusFilter").value = "opened";
+      renderApplicationHistory();
+      byId("applicationProgress").scrollIntoView({block:"start"});
+    } else {
+      byId("jobView").value = view;
+      byId("jobView").dispatchEvent(new Event("change", {bubbles:true}));
+      byId("jobBoard").scrollIntoView({block:"start"});
+    }
+  });
+  byId("profileChecklist").addEventListener("click", event => {
+    const button = event.target.closest("[data-profile-tab]");
+    if (!button) return;
+    document.querySelector(`[data-tab="${button.dataset.profileTab}"]`).click();
+    byId("customerDetails").scrollIntoView({block:"start"});
+    const field = button.dataset.profileTab === "experience"
+      ? [...byId("experienceList").querySelectorAll("input:not([data-exp-field=endDate]), textarea")].find(input=>!input.value) || byId("addExperienceBtn")
+      : byId(button.dataset.profileField);
+    field?.focus({preventScroll:true});
+  });
   async function loadBusinessActivity(customerId) {
     const result = await api(`/api/customers/${customerId}/activity`);
     if (activeCustomer?.id !== customerId || user?.role !== "business") return;
@@ -291,11 +377,18 @@
     finally { byId("refreshBusinessActivity").disabled = false; }
   });
   async function openCustomer(id) {
+    closeTailor();
     const version = ++selectionVersion;
     const result = await api(`/api/customers/${id}`);
     if (version !== selectionVersion || !user) return;
     stopAutosave();
     activeCustomer = result.customer;
+    applicationRecords = [];
+    byId("applicationSearch").value = "";
+    byId("applicationStatusFilter").value = "all";
+    byId("applicationDateFilter").value = "all";
+    byId("applicationCount").textContent = "";
+    errorAt("profileSaveError");
     window.resumeWorkspace.load(activeCustomer.profile);
     const saved = JSON.stringify(window.resumeWorkspace.read());
     const key = draftKey(id);
@@ -315,12 +408,10 @@
     byId("personalProgressHeading").textContent = business ? "Customer progress" : "Your progress";
     byId("personalProgressTotals").replaceChildren();
     byId("backToCustomers").hidden = !business;
-    byId("customerContext").hidden = !business;
-    byId("customerContextName").textContent = `Managing ${activeCustomer.name}`;
-    byId("customerContextRegion").textContent = activeCustomer.region;
     byId("workspaceEyebrow").textContent = business ? "CUSTOMER WORKSPACE" : "YOUR CAREER";
     byId("workspaceHeading").textContent = business ? activeCustomer.name : "Career workspace";
     byId("jobBoardTitle").textContent = business ? `Roles for ${activeCustomer.name}` : "Your next role";
+    updateCustomerContext(activeCustomer);
     byId("applicationHistory").innerHTML = '<p class="muted">Loading activity...</p>';
     showView("workspaceView");
     try {
@@ -376,6 +467,106 @@
     try { await changeResumeVersion(renamingVersion ? activeCustomer.resumeVersionId : "", {name:byId("resumeVersionName").value.trim()}); }
     catch (error) { errorAt("resumeVersionError", error.message); }
   });
+  function closeTailor() {
+    if (!tailorContext) return;
+    tailorContext.controller.abort();
+    tailorContext = null;
+    byId("tailorResumeForm").reset();
+    byId("tailorChanges").replaceChildren();
+    byId("tailorSkills").textContent = "";
+    byId("tailorModel").textContent = "";
+    byId("tailorLlamaAttribution").hidden = true;
+    byId("tailorResumeDialog").close();
+    versionControls(false);
+  }
+  byId("closeTailorResume").addEventListener("click", closeTailor);
+  byId("tailorResumeDialog").addEventListener("close", closeTailor);
+  byId("tailorResumeDialog").addEventListener("cancel", event => {
+    if (tailorContext?.saving) event.preventDefault();
+  });
+  async function generateTailor(context) {
+    byId("tailorResumeForm").hidden = true;
+    byId("retryTailorResume").hidden = true;
+    byId("tailorStatus").textContent = "Preparing your draft with local AI...";
+    byId("tailorModel").textContent = "";
+    byId("tailorLlamaAttribution").hidden = true;
+    errorAt("tailorError");
+    try {
+      await window.portal.saveProfile(window.resumeWorkspace.read());
+      if (tailorContext !== context || activeCustomer?.id !== context.id) return;
+      context.profile = structuredClone(activeCustomer.profile);
+      const draft = await api("/api/resume-tailor", {method:"POST", signal:context.controller.signal, body:JSON.stringify({
+        customerId:context.id, resumeVersionId:activeCustomer.resumeVersionId, expectedRevision:saveState.revision, job:context.job
+      })});
+      if (tailorContext !== context || activeCustomer?.id !== context.id) return;
+      context.draft = draft;
+      byId("tailorStatus").textContent = draft.cached ? "Saved AI draft ready for review" : "Draft ready for review";
+      byId("tailorModel").textContent = `Model: ${draft.model}`;
+      byId("tailorLlamaAttribution").hidden = !/llama3\.1/i.test(draft.model);
+      byId("tailorChanges").innerHTML = draft.changes.length ? draft.changes.map((change,index) => `<section class="tailor-change"><label class="checkbox-label"><input type="checkbox" data-tailor-include="${index}" checked>${safe(change.label)}</label><label class="tailor-edit-label" for="tailor-text-${index}">Suggested wording</label><textarea id="tailor-text-${index}" rows="5" maxlength="${change.field === 'summary' ? 1800 : 4000}">${safe(change.text)}</textarea><details><summary>Original wording and source evidence</summary><p class="tailor-original">${safe(change.original || "No summary saved.")}</p><blockquote>${safe(change.evidence)}</blockquote></details></section>`).join("") : '<p class="muted">No supported wording changes were suggested. You can still save the prioritized skills as a new version.</p>';
+      byId("tailorSkills").textContent = [draft.skills, draft.technologies].filter(Boolean).join(" | ");
+      byId("tailorReorder").checked = true;
+      byId("tailorOmitted").hidden = !draft.omitted;
+      byId("tailorOmitted").textContent = `${draft.omitted} suggestion(s) were omitted because their source evidence could not be verified.`;
+      byId("tailorResumeForm").hidden = false;
+      renderIcons();
+    } catch (error) {
+      if (tailorContext !== context) return;
+      byId("tailorStatus").textContent = "Draft not ready";
+      errorAt("tailorError", error.message);
+      byId("retryTailorResume").hidden = error.status === 409;
+    }
+  }
+  async function startTailor(job) {
+    if (!activeCustomer || versionBusy) return;
+    if (resumeVersions.length >= 10) { showToast("You can save up to 10 resume versions per customer."); return; }
+    const context = {id:activeCustomer.id, job:structuredClone(job), controller:new AbortController()};
+    tailorContext = context;
+    versionControls(true);
+    byId("closeTailorResume").disabled = false;
+    byId("saveTailoredResume").disabled = false;
+    byId("tailorJobHeading").textContent = `${job.title} at ${job.company}`;
+    byId("tailorSource").textContent = `Based on ${resumeVersions.find(item=>item.id === activeCustomer.resumeVersionId)?.name || "selected resume"}`;
+    const base = `${job.title} - ${job.company}`.slice(0, 54);
+    let name = base, suffix = 2;
+    while (resumeVersions.some(item=>item.name.toLowerCase() === name.toLowerCase())) name = `${base} (${suffix++})`;
+    byId("tailorVersionName").value = name;
+    byId("tailorResumeDialog").showModal();
+    await generateTailor(context);
+  }
+  byId("retryTailorResume").addEventListener("click", () => {
+    if (tailorContext) generateTailor(tailorContext);
+  });
+  byId("tailorResumeForm").addEventListener("submit", async event => {
+    event.preventDefault();
+    const context = tailorContext;
+    if (!context?.draft || context.saving) return;
+    const tailoring = {summary:context.profile.summary || "", experienceDetails:(context.profile.experiences || []).map(item=>item.details || "")};
+    context.draft.changes.forEach((change,index) => {
+      if (!byId("tailorChanges").querySelector(`[data-tailor-include="${index}"]`).checked) return;
+      const text = byId(`tailor-text-${index}`).value.trim();
+      if (change.field === "summary") tailoring.summary = text;
+      else tailoring.experienceDetails[change.index] = text;
+    });
+    if (byId("tailorReorder").checked) Object.assign(tailoring, {skills:context.draft.skills, technologies:context.draft.technologies});
+    context.saving = true;
+    byId("closeTailorResume").disabled = true;
+    byId("saveTailoredResume").disabled = true;
+    errorAt("tailorError");
+    try {
+      await api(`/api/customers/${context.id}/resume-versions`, {method:"POST", body:JSON.stringify({name:byId("tailorVersionName").value.trim(), expectedRevision:context.draft.sourceRevision, tailoring})});
+      if (tailorContext !== context) return;
+      await openCustomer(context.id);
+      byId("resumePreview").scrollIntoView({block:"start"});
+      showToast("New resume version saved. Your original is unchanged.");
+    } catch (error) {
+      if (tailorContext === context) errorAt("tailorError", error.message);
+    } finally {
+      context.saving = false;
+      byId("closeTailorResume").disabled = false;
+      byId("saveTailoredResume").disabled = false;
+    }
+  });
   async function onSignedIn(result) {
     lastInteraction = Date.now();
     user = result.user;
@@ -399,6 +590,7 @@
     }
   }
   window.portal = {
+    tailorResume:startTailor,
     customerId: () => activeCustomer?.id || "",
     resumeVersionId: () => activeCustomer?.resumeVersionId || "default",
     securityHeaders: () => ({ "X-CSRF-Token": csrf }),
@@ -611,7 +803,7 @@
     errorAt("authError");
     try {
       const result = await api(`/api/auth/${registration ? "register" : "login"}`, {
-        method: "POST", body: JSON.stringify({ name: byId("authName").value, region: byId("authRegion").value, email: byId("authEmail").value, password: byId("authPassword").value, role: role() })
+        method: "POST", body: JSON.stringify({ name: byId("authName").value, region: byId("authRegion").value, email: byId("authEmail").value, password: byId("authPassword").value, ...(registration?{role:role()}:{}) })
       });
       await onSignedIn(result);
       authChannel?.postMessage("changed");
@@ -629,6 +821,7 @@
     finally { byId("logoutBtn").disabled = false; }
   });
   byId("customerSearch").addEventListener("input", renderDirectory);
+  for (const id of ["customerProfileFilter", "customerSort"]) byId(id).addEventListener("change", renderDirectory);
   byId("addCustomerBtn").addEventListener("click", () => {
     byId("customerForm").reset();
     errorAt("customerFormError");

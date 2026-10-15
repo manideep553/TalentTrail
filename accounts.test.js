@@ -89,6 +89,11 @@ test("business admins manage employees, employees share only their business, and
     assert.equal(JSON.stringify(created.data).includes(body.password),false);
     assert.equal((await call("/api/employees","POST",body,admin.cookie)).status,409);
     const loginBody={email:body.email,password:body.password,role:"business"};
+    const automatic=await call("/api/auth/login","POST",{email:body.email.toUpperCase(),password:body.password});
+    assert.equal(automatic.status,200);assert.equal(automatic.data.user.isAdmin,false);assert.equal(automatic.data.user.businessId,admin.data.user.id);
+    const claimedAdmin=await call("/api/auth/login","POST",{email:body.email,password:body.password,role:"customer",isAdmin:true,businessId:outsider.data.user.id});
+    assert.equal(claimedAdmin.status,200);assert.equal(claimedAdmin.data.user.role,"business");assert.equal(claimedAdmin.data.user.isAdmin,false);assert.equal(claimedAdmin.data.user.businessId,admin.data.user.id);
+    assert.equal((await call("/api/auth/login","POST",{email:body.email,password:"incorrect-password"})).status,401);
     let employee=await call("/api/auth/login","POST",loginBody);
     assert.equal(employee.status,200); assert.equal(employee.data.user.isAdmin,false);
     assert.equal(employee.data.user.businessId,admin.data.user.id);
@@ -265,7 +270,8 @@ test("accounts persist, enforce roles and isolate customer profiles and applicat
     await saveJob({status:"interview"});
     const persistedActivity=(await call(activityUrl,"GET",{},business.cookie)).data.activity;
     const wrongRole = await call("/api/auth/login", "POST", { email: "business@example.test", password: "test-password-123", role: "customer" });
-    assert.equal(wrongRole.status, 401);
+    assert.equal(wrongRole.status, 200);
+    assert.equal(wrongRole.data.user.role,"business");
     const businessRequest = { headers: { cookie: business.cookie } };
     const otherRequest = { headers: { cookie: otherBusiness.cookie } };
     const snapshot = { result: { searchId: "search-1", jobs: [{ id: "job-1", assessment: { verdict: "Potential match" } }] }, state: { pending: [] } };
