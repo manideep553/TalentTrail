@@ -15,4 +15,7 @@ async function resolveModel(base, configured = process.env.OLLAMA_MODEL) {
   if (!model) throw new Error("No model installed");
   return model;
 }
-module.exports = {ollamaFetch,resolveModel};
+function keepAlive() {
+  return process.env.OLLAMA_KEEP_ALIVE === "0" ? 0 : process.env.OLLAMA_KEEP_ALIVE || "1m";
+}
+module.exports = {ollamaFetch,resolveModel,keepAlive};

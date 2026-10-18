@@ -4,28 +4,42 @@ const path = require("path");
 const { spawn } = require("child_process");
 const { createAccounts } = require("./accounts");
 const { parseCompanies, prioritizeJobs, companyMatches } = require("./company-preferences");
-const { securityHeaders, createRateLimiter, readJsonBody } = require("./security");
+const { securityHeaders, createRateLimiter, readJsonBody, readRawBody } = require("./security");
 const { postingUrl, contactEmail } = require("./safe-links");
 const { searchLocations, resolveGeography } = require("./locations");
-const { searchJobsPipeBatch, technologySearchPlans, technologyGroup, nextTechnologyPage, searchFilters } = require("./jobspipe");
-const { candidateSnapshot, assessJob, applyExperienceRule } = require("./job-fit");
+const { searchTechnologyBatch, technologySearchPlans, searchFilters } = require("./jobspipe");
+const { collectMatchingJobs } = require("./job-search");
+const { candidateSnapshot, assessJob, applyExperienceRule, generationOptions } = require("./job-fit");
 const { randomUUID } = require("node:crypto");
 const { matches: experienceFits, group: experienceGroup } = require("./experience-options");
 const { assessmentKey } = require("./assessment-cache");
-const { rankJobs, profileScore } = require("./fit-meter");
+const { rankJobs, annotateJob } = require("./fit-meter");
 const {hostingConfig,loadLocalEnv} = require("./hosting-config");
 const {AIQueue} = require("./ai-queue");
-const {ollamaFetch} = require("./ollama-client");
+const {ollamaFetch,keepAlive} = require("./ollama-client");
 const {createBackupManager} = require("./backups");
 const {createBilling} = require("./billing");
-const {cleanJob} = require("./job-library");
-const {draftKey, tailorResume} = require("./resume-tailor");
+const {cleanJob,companyKey,companySelection,companySearchKey} = require("./job-library");
+const {draftKey, tailorResume, resumeSourceKey} = require("./resume-tailor");
+const {readUploadedPdfSummary}=require("./uploaded-resume");
+const {confirmUses:confirmTechnologyUses}=require("./resume-technologies");
+const {catalogConfig} = require("./catalog-config");
+const {JobCatalog} = require("./job-catalog");
+const {createCatalogWorker} = require("./catalog-sync");
+const {verifyWebhook} = require("./catalog-provider");
+const {isPlatformOwner} = require("./owner-stats");
+const {technologyKey} = require("./catalog-posting");
+const {salaryLabel} = require("./job-salary");
 const jobSearchSessions = new Map();
 const resumeDraftCache = new Map();
 
 const root = __dirname;
 loadLocalEnv(root);
 const config = hostingConfig();
+const catalogSettings = catalogConfig();
+const catalog = catalogSettings.mode === "catalog" ? new JobCatalog(catalogSettings) : null;
+let catalogReady = false;
+let catalogRetryTimer;
 const aiQueue = new AIQueue({concurrency:config.aiConcurrency,maxPending:config.aiQueueSize,waitMs:config.aiWaitMs});
 
 const port = config.port;
@@ -89,7 +103,9 @@ function buildOllamaEnv() {
   const host = url.hostname === "localhost" ? "127.0.0.1" : url.hostname;
   return {
     ...process.env,
-    OLLAMA_HOST: `${host}:${url.port || "11434"}`
+    OLLAMA_HOST: `${host}:${url.port || "11434"}`,
+    OLLAMA_MAX_LOADED_MODELS: process.env.OLLAMA_MAX_LOADED_MODELS || "1",
+    OLLAMA_NUM_PARALLEL: process.env.OLLAMA_NUM_PARALLEL || "1"
   };
 }
 
@@ -147,11 +163,11 @@ async function handleOllamaExtract(request, response) {
       body: JSON.stringify({
         model,
         prompt,
-        keep_alive: "30m",
+        keep_alive: keepAlive(),
         stream: false,
         think: false,
         format: "json",
-        options: { temperature: 0.1 }
+        options: { ...generationOptions(prompt,2400), temperature: 0.1 }
       })
       });
       return {ollamaResponse,data:await ollamaResponse.json()};
@@ -193,7 +209,7 @@ function normalizeJobsPipeJob(job) {
   const sources = Array.isArray(job.sources) ? job.sources.filter(source => source && typeof source === "object") : [];
   const direct = sources.find(source => ["greenhouse", "workday", "ashby", "lever", "workable", "smartrecruiters", "recruitee", "personio"].includes(source.provider) && postingUrl(source.url));
   return {
-    id: randomUUID(),
+    id: job.catalogId || randomUUID(),
     providerId: String(job.id ?? ""),
     recruiterEmails: Array.isArray(job.recruiter_emails) ? [...new Map(job.recruiter_emails.map(contactEmail).filter(Boolean).map(email => [email.toLowerCase(), email])).values()].slice(0, 5) : [],
     title: job.job_title || "Untitled role",
@@ -203,27 +219,18 @@ function normalizeJobsPipeJob(job) {
     workMode: job.work_arrangement === "hybrid" || job.hybrid ? "Hybrid" : job.remote || job.work_arrangement === "remote" ? "Remote" : job.work_arrangement === "onsite" ? "On-site" : "Not specified",
     requiredExperience,
     matchedSkills: [],
-    postingTechnologies: Array.isArray(job.technologies) ? job.technologies.filter(item => item && typeof item.name === "string").map(item => ({ name: item.name, slug: String(item.slug || ""), strength: String(item.strength || ""), confidence: String(item.confidence || "") })) : null,
+    postingTechnologies: Array.isArray(job.technologies) ? job.technologies.filter(item => item && typeof item.name === "string").map(item => ({ name: item.name, slug: String(item.slug || ""), strength: String(item.strength || ""), confidence: String(item.confidence || "") }))
+      : job.catalogId && Array.isArray(job.technology_slugs) ? job.technology_slugs.map(name=>({name,slug:technologyKey(name),strength:"",confidence:""})) : null,
     roleDetails: description || "No job description provided by the source.",
     roleDetailsLabel: "Job Description",
     experienceDetails: requiredExperience ? `Estimated requirement: ${requiredExperience}.` : "Experience requirement was not clearly listed.",
     posted: formatPostedDate(job.date_posted),
     postedAt: typeof job.date_posted === "string" ? job.date_posted : "",
+    salary: salaryLabel(job),
     url: postingUrl(direct?.url) || postingUrl(job.url) || postingUrl(job.source_url) || sources.map(source => postingUrl(source.url)).find(Boolean),
     applyLabel: "Apply"
   };
 }
-
-function uniqueJobs(jobs) {
-  const seen = new Set();
-  return jobs.filter((job) => {
-    const key = [job.title, job.company, job.url].join("|").toLowerCase();
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-}
-
 
 function readJobsQuery(request) {
   const requestUrl = new URL(request.url, `http://${request.headers.host}`);
@@ -244,17 +251,41 @@ function readJobsQuery(request) {
     preferredCompaniesOnly: params.get("preferredCompaniesOnly") === "true",
     yearsOfExperience: params.get("yearsOfExperience") || "",
     resumeVersionId: params.get("resumeVersionId") || "",
+    profileRevision:params.get("profileRevision"),
     remoteOnly: params.get("remoteOnly") === "true"
   };
 }
 
 function updateSavedExperience(state) {
+  const candidate = {...state.candidate,yearsOfExperience:state.candidate?.yearsOfExperience ?? Number(state.body?.yearsOfExperience),technologies:state.candidate?.technologies || state.body?.technologies?.join(",") || ""};
   for (const job of [...(state.rawJobs || []), ...(state.result?.jobs || [])]) {
     if (job.assessment?.cacheKey && job.assessment.cacheKey !== assessmentKey(job, state.candidate, process.env.OLLAMA_MODEL || "auto", ollamaBase)) {
       delete job.assessment;
     }
     if (job.assessment) applyExperienceRule(job.assessment, job, state.candidate);
+    annotateJob(job,candidate);
   }
+  if (state.result) {
+    const companies=state.body?.preferredCompanies || [];
+    const scoped=(state.rawJobs || state.result.jobs).filter(job=>!state.body?.preferredCompaniesOnly || companies.some(company=>companyMatches(job.company,company)));
+    const eligible=scoped.filter(job=>experienceFits(job.requiredExperience,candidate.yearsOfExperience));
+    eligible.forEach(job=>{job.experienceGroup=experienceGroup(job.requiredExperience,candidate.yearsOfExperience);});
+    state.result.jobs=rankJobs(prioritizeJobs(eligible,companies),"best");
+    state.result.includeUnspecifiedExperience=true;
+    state.result.experienceGroups=experienceGroups(eligible,candidate.yearsOfExperience);
+    state.result.technologyCounts={matched:eligible.filter(job=>job.technologyGroup==="matched").length,unspecified:eligible.filter(job=>job.technologyGroup==="unspecified").length};
+    state.result.companySearches=(state.result.companySearches || []).map(item=>{
+      const found=scoped.filter(job=>companyMatches(job.company,item.company)).length;
+      const count=eligible.filter(job=>companyMatches(job.company,item.company)).length;
+      return {...item,found,count,excludedByExperience:found-count};
+    });
+  }
+}
+
+function experienceGroups(jobs,years) {
+  return {lower:{min:Math.max(0,years-1),max:years,count:jobs.filter(job=>job.experienceGroup==="lower").length},
+    current:{min:years,max:years+1,count:jobs.filter(job=>job.experienceGroup==="current").length},
+    unspecified:{count:jobs.filter(job=>job.experienceGroup==="unspecified").length}};
 }
 
 function recoverSearchSession(request, token) {
@@ -278,23 +309,36 @@ function recoverSearchSession(request, token) {
 async function handleJobs(request, response) {
   let quotaReservation=null;
   const apiKey = process.env.JOBSPIPE_API_KEY;
-  if (!apiKey) {
+  if (catalog && !catalogReady) return sendJson(response,503,{ok:false,jobs:[],error:"The shared job database is unavailable. No paid search was started."});
+  if (!catalog && !apiKey) {
     sendJson(response, 503, { ok: false, jobs: [], error: "JobsPipe API key is not configured." });
     return;
   }
 
   try {
     const user = accounts.currentUser(request);
-    const token = new URL(request.url, `http://${request.headers.host}`).searchParams.get("continuation");
+    const params=new URL(request.url, `http://${request.headers.host}`).searchParams;
+    const token = params.get("continuation");
     for (const [id, cached] of jobSearchSessions) if (cached.expires < Date.now()) jobSearchSessions.delete(id);
     let state = token ? recoverSearchSession(request, token) : null;
     if (token && (!state || state.userId !== user.id)) {
       sendJson(response, 410, { ok: false, error: "This search has expired. Run Find jobs again." }); return;
     }
-    // Never spend credits restarting page one when a cursor is already exhausted.
-    if (token && !state.pending?.length && state.result) return sendJson(response, 200, state.result);
+    if (state && (state.source || "live") !== catalogSettings.mode) return sendJson(response,410,{ok:false,error:"Job search storage has changed. Click Find jobs to start a catalog search."});
+    if (state?.source === "catalog") await refreshCatalogState(state);
+    const companyValues=params.getAll("companies"),workMode=params.get("workMode") || "all";
+    if(companyValues.length && (!token || companyValues.length>2000 || companyValues.some(name=>!companyKey(name) || name.length>500) || !["all","Remote","Hybrid","On-site"].includes(workMode)))return sendJson(response,400,{ok:false,error:"Invalid company continuation. Select companies from the loaded results."});
+    const companies=companySelection(companyValues),scopeKey=companies.length ? companySearchKey(companies,workMode) : "";
+    if(scopeKey && companies.some(name=>!state.result.jobs.some(job=>companyKey(job.company)===companyKey(name))))return sendJson(response,400,{ok:false,error:"Select companies from the loaded results before fetching more jobs."});
+    const companyBatches={...state?.companyBatches},companyBatch=companyBatches[scopeKey];
+    // Exhausted cursors stay exhausted; company searches have independent cursors.
+    if(token && state.result && (state.result.resultLimitReached || (scopeKey ? companyBatch && !companyBatch.pending.length : !state.pending?.length)))return sendJson(response,200,state.result);
     const body = state?.body || readJobsQuery(request);
     const customer = body.customerId ? accounts.getCustomer(request, body.customerId) : null;
+    if(!token && body.profileRevision!==null && body.profileRevision!==undefined) {
+      if(!/^\d+$/.test(body.profileRevision) || !customer) return sendJson(response,400,{ok:false,error:"Invalid profile revision. Save the profile and retry."});
+      if(Number(body.profileRevision)!==customer.revision) return sendJson(response,409,{ok:false,error:"Profile changed before the search started. Click Find jobs again to use the latest details."});
+    }
     if (body.resumeVersionId && body.resumeVersionId !== customer?.resumeVersionId) return sendJson(response, 409, {ok:false, error:"Selected resume changed. Reload before searching."});
     const profile = state?.profile || customer?.profile || {};
     const candidate = state?.candidate || (body.customerId ? candidateSnapshot(profile) : null);
@@ -305,22 +349,33 @@ async function handleJobs(request, response) {
     }
     const preferredCompanies = body.preferredCompanies;
     const plans = state?.plans || technologySearchPlans(body, geography);
-    const planIndex = state?.pending?.[0]?.planIndex || 0;
-    const plan = plans[planIndex];
-    const cursor = state?.pending?.[0]?.cursor || "";
+    const catalogCutoff = state?.catalogCutoff || new Date().toISOString();
+    const requestPlans=scopeKey ? plans.map(plan=>({...plan,companies,remoteOnly:plan.remoteOnly || workMode==="Remote"})) : plans;
+    let pending = scopeKey ? companyBatch?.pending || requestPlans.map((_,planIndex)=>({planIndex,cursor:""})) : state?.pending || plans.map((_,planIndex)=>({planIndex,cursor:""}));
+    if (state && state.pipelineVersion !== 2 && state.result?.technologyStage === "matched" && !pending.some(entry=>entry.planIndex===1) && plans[1]) pending=[...pending,{planIndex:1,cursor:""}];
     let page;
     quotaReservation=billing.reserve(user);
-    const batchLimit=Math.min(200, 500 - (state?.rawJobs?.length || 0));
-    try { page = await accounts.businessSearch(request,{provider:"jobspipe-v1",filters:searchFilters(plan,cursor,batchLimit),batchLimit},()=>searchJobsPipeBatch(apiKey, plan, { cursor, limit:batchLimit })); }
+    const selectedKeys=new Set(companies.map(companyKey));
+    const eligible=job=>experienceFits(job.requiredExperience,targetYears) && (!body.preferredCompaniesOnly || preferredCompanies.some(company=>companyMatches(job.company,company))) &&
+      (!scopeKey || (selectedKeys.has(companyKey(job.company)) && (workMode==="all" || job.workMode===workMode)));
+    const previousCount=(state?.rawJobs || []).filter(eligible).length;
+    try { page = await accounts.businessSearchBatch(request,fetchCachedPage=>collectMatchingJobs({
+      initial:state?.rawJobs || [],pending,eligible,...(scopeKey ? {target:50,batchSize:50,maxRounds:40,accept:job=>selectedKeys.has(companyKey(job.company)) && (workMode==="all" || job.workMode===workMode)} : {}),
+      normalize:({job,group})=>({...normalizeJobsPipeJob(job),technologyGroup:group}),
+      fetchPage:(entries,batchLimit,deadline)=>fetchCachedPage({provider:catalog ? "shared-catalog-v1" : "jobspipe-merged-v3",...(catalog ? {catalogCutoff} : {}),filters:entries.map(entry=>searchFilters(requestPlans[entry.planIndex],entry.cursor,Math.floor(batchLimit/entries.length))),batchLimit},
+        ()=>catalog ? catalog.searchBatch(requestPlans,{pending:entries,limit:batchLimit,cutoff:catalogCutoff}) : searchTechnologyBatch(apiKey,requestPlans,{pending:entries,limit:batchLimit,deadline}))
+    })); }
     catch (error) { error.status = error.status || (error.upstreamStatus === 429 ? 429 : 502); throw error; }
-    const accepted = page.jobs.map(job => ({ job, group: technologyGroup(job, plan) })).filter(item => item.group);
-    const collected = { jobs: accepted, errors: plan.technologyStage && plan.technologyStage !== "all" && page.jobs.some(job => !Array.isArray(job.technologies))
-      ? ["JobsPipe omitted technology data for some postings; those postings could not be classified."] : [],
-      continuations: nextTechnologyPage(plans, planIndex, page.cursor, cursor),
+    const collected = { errors:[],
+      continuations:page.pending,
       companySearches: preferredCompanies.map(company => ({ company, completed: 1, failed: 0 })) };
-    const allRawJobs = uniqueJobs([...(state?.rawJobs || []), ...collected.jobs.map(({ job, group }) => ({ ...normalizeJobsPipeJob(job), technologyGroup: group })).filter(job => job.url)]);
-    const resultLimitReached = allRawJobs.length >= 500;
-    const rawJobs = allRawJobs.slice(0, 500);
+    let rawJobs = page.jobs;
+    if (catalog) {
+      const active = await catalog.activeIds(rawJobs.map(job=>job.providerId));
+      rawJobs = rawJobs.filter(job=>active.has(job.providerId));
+    }
+    const resultLimitReached = rawJobs.length >= 2000;
+    if(scopeKey)companyBatches[scopeKey]={pending:resultLimitReached ? [] : page.pending};
     const usedQuery = body.titles.length ? body.titles.join(" / ") : String(body.title || "job");
     const queryErrors = collected.errors;
     if (page.warning) queryErrors.push(page.warning);
@@ -337,10 +392,11 @@ async function handleJobs(request, response) {
 
     const scopedJobs = body.preferredCompaniesOnly ? rawJobs.filter(job => preferredCompanies.some(company => companyMatches(job.company, company))) : rawJobs;
     const strictJobs = scopedJobs.filter((job) => experienceFits(job.requiredExperience, targetYears));
+    const scoringCandidate = {...candidate,technologies:candidate?.technologies || plans[0].technologies.join(","),yearsOfExperience:targetYears};
     const relaxed = false;
     for (const job of strictJobs) {
       job.experienceGroup = experienceGroup(job.requiredExperience, targetYears);
-      job.profileMatch = profileScore(job, candidate || { technologies:body.technologies.join(","), yearsOfExperience:targetYears });
+      annotateJob(job,scoringCandidate);
     }
     let jobs = rankJobs(prioritizeJobs(strictJobs, preferredCompanies), "best");
     if (body.customerId && candidate) {
@@ -357,6 +413,7 @@ async function handleJobs(request, response) {
         if (original?.assessment) job.assessment = original.assessment;
       }
     }
+    jobs.forEach(job=>annotateJob(job,scoringCandidate));
     jobs = rankJobs(jobs, "best");
     const summaries = new Map((state?.companySearches || []).map(item => [item.company, { ...item }]));
     for (const item of collected.companySearches) {
@@ -364,7 +421,9 @@ async function handleJobs(request, response) {
       summaries.set(item.company, { company: item.company, completed: previous.completed + item.completed, failed: item.failed });
     }
     const searchToken = token || randomUUID();
-    state = { userId: user.id, resumeVersionId:customer?.resumeVersionId || "default", candidate, profile, body, geography, plans, rawJobs, pending: resultLimitReached ? [] : collected.continuations, relaxed,
+    const broadPending=scopeKey ? state.pending : collected.continuations;
+    state = { pipelineVersion:2,source:catalogSettings.mode,...(catalog ? {catalogCutoff} : {}),userId: user.id, resumeVersionId:customer?.resumeVersionId || "default", candidate, profile, body, geography, plans, rawJobs, pending: resultLimitReached ? [] : broadPending, relaxed,
+      ...(Object.keys(companyBatches).length ? {companyBatches} : {}),
       companySearches: [...summaries.values()], expires: Date.now() + 30 * 60000 };
     if (!token) {
       const owned = [...jobSearchSessions.entries()].filter(([, cached]) => cached.userId === user.id);
@@ -375,17 +434,23 @@ async function handleJobs(request, response) {
 
     const result = {
       ok: true,
+      ...(catalog ? {source:"catalog"} : {}),
       searchId: searchToken,
       query: usedQuery,
-      experienceGroups: { lower:{ min:Math.max(0, targetYears - 1), max:targetYears, count:jobs.filter(job => job.experienceGroup === "lower").length }, current:{ min:targetYears, max:targetYears + 1, count:jobs.filter(job => job.experienceGroup === "current").length } },
-      technologyStage: plan.technologyStage || "all",
+      matchCandidate:{yearsOfExperience:targetYears,technologies:scoringCandidate.technologies},
+      experienceRange: { min:Math.max(0, targetYears - 1), max:targetYears + 1 },
+      includeUnspecifiedExperience:true,
+      experienceGroups:experienceGroups(jobs,targetYears),
+      technologyStage: plans.length > 1 ? "combined" : "all",
       technologyCounts: { matched: jobs.filter(job => job.technologyGroup === "matched").length, unspecified: jobs.filter(job => job.technologyGroup === "unspecified").length },
       geography,
       jobs,
       hasMore: state.pending.length > 0,
       continuation: state.pending.length ? searchToken : "",
+      ...(Object.keys(companyBatches).length ? {companyContinuations:Object.fromEntries(Object.entries(companyBatches).map(([key,batch])=>[key,Boolean(batch.pending.length) && !resultLimitReached]))} : {}),
+      ...(scopeKey ? {companyBatch:{companies,workMode,target:50,added:rawJobs.filter(eligible).length-previousCount,hasMore:companyBatches[scopeKey].pending.length>0}} : {}),
       resultLimitReached,
-      warning: queryErrors.length ? queryErrors[0] : "",
+      warning: queryErrors.length ? queryErrors[0] : catalog && !jobs.length ? "No matching jobs are stored yet. Shared collection runs in the background when enabled; no paid per-customer search was made." : "",
       companySearches: preferredCompanies.map(company => {
         const summary = summaries.get(company);
         const found = rawJobs.filter(job => companyMatches(job.company, company)).length;
@@ -406,13 +471,22 @@ async function handleJobs(request, response) {
   }
 }
 
-function handleSavedJobs(request, response) {
+async function refreshCatalogState(state) {
+  if (!catalog || !catalogReady) throw Object.assign(new Error("The shared job database is unavailable."),{status:503});
+  const active = await catalog.activeIds((state.rawJobs || []).map(job=>job.providerId));
+  state.rawJobs = (state.rawJobs || []).filter(job=>active.has(job.providerId));
+  if (state.result) state.result.jobs = state.result.jobs.filter(job=>active.has(job.providerId));
+  updateSavedExperience(state);
+}
+
+async function handleSavedJobs(request, response) {
   try {
     const id = new URL(request.url, `http://${request.headers.host}`).searchParams.get("customerId");
     const saved = accounts.getJobSearch(request, id);
     if (!saved) return sendJson(response, 200, { ok: true, search: null });
     if ((saved.state.resumeVersionId || "default") !== accounts.getCustomer(request, id).resumeVersionId) return sendJson(response, 200, {ok:true, search:null});
     const state = { ...saved.state, result: saved.result, userId: accounts.currentUser(request).id, expires: Date.now() + 30 * 60000 };
+    if (state.source === "catalog") await refreshCatalogState(state);
     if (state.candidate && state.profile) state.candidate.preferences.roles = candidateSnapshot(state.profile).preferences.roles;
     updateSavedExperience(state);
     accounts.saveJobSearch(request, id, { state, result: state.result }, saved.result.searchId);
@@ -449,18 +523,20 @@ async function handleJobFit(request, response) {
       if (!cached && state.body.customerId) accounts.saveAssessment(request, state.body.customerId, key, job.assessment);
       if (state.result) {
         const resultJob = state.result.jobs.find(item => item.id === jobId);
-        if (resultJob) resultJob.assessment = job.assessment;
+        annotateJob(job,{...state.candidate,yearsOfExperience:state.candidate.yearsOfExperience ?? Number(state.body.yearsOfExperience)});
+        if (resultJob) Object.assign(resultJob,{assessment:job.assessment,matchScore:job.matchScore,profileMatch:job.profileMatch});
+        state.result.jobs = rankJobs(state.result.jobs,"best");
         if (state.body.customerId) accounts.saveJobSearch(request, state.body.customerId, { state, result: state.result }, searchId);
       }
     }
-    sendJson(response, 200, { ok: true, jobId, assessment: job.assessment });
+    sendJson(response, 200, { ok: true, jobId, assessment: job.assessment,matchScore:job.matchScore });
   } catch (error) { sendJson(response, error.status || 503, { ok: false, error: error.message }); }
 }
 
 function serveStatic(request, response) {
   const requestUrl = new URL(request.url, `http://${request.headers.host}`);
   const rawPath = requestUrl.pathname === "/" ? "/index.html" : requestUrl.pathname;
-  if (!["/index.html", "/launch.js", "/styles.css", "/app.js", "/portal.js", "/business-admin-ui.js", "/location-selectors.js", "/role-options.js", "/job-description.js", "/fit-meter.js", "/experience-options.js", "/job-pagination.js", "/job-library.js", "/company-preferences.js", "/safe-links.js", "/lucide.min.js", "/pdf.min.js", "/pdf.worker.min.js", "/mammoth.browser.min.js"].includes(rawPath)) {
+  if (!["/index.html", "/launch.js", "/styles.css", "/app.js", "/portal.js", "/business-admin-ui.js", "/location-selectors.js", "/role-options.js", "/job-description.js", "/fit-meter.js", "/experience-options.js", "/job-pagination.js", "/job-library.js", "/company-preferences.js", "/profile-names.js", "/technology-input.js", "/resume-technologies.js", "/safe-links.js", "/lucide.min.js", "/pdf.min.js", "/pdf.worker.min.js", "/mammoth.browser.min.js"].includes(rawPath)) {
     response.writeHead(404);
     response.end("Not found");
     return;
@@ -486,6 +562,7 @@ const accounts = createAccounts({
   directory: config.dataDir, sendJson, readJsonBody, cancelCustomerBilling:id=>billing.cancelForRemoval(id)
 });
 const billing=createBilling({directory:config.dataDir});
+const catalogWorker = catalog ? createCatalogWorker(catalog,{demand:()=>accounts.catalogDemand()}) : null;
 const backups = createBackupManager({directory:config.backupDir,retention:config.backupRetention,intervalHours:config.backupHours,
   backupDatabase:file=>accounts.backup(file),onError:()=>console.error("Database backup failed. Check persistent storage and backup permissions.")});
 const allowRequest = createRateLimiter();
@@ -497,30 +574,43 @@ async function handleResumeTailor(request, response) {
     if (typeof body.customerId !== "string" || typeof body.resumeVersionId !== "string" || !Number.isInteger(body.expectedRevision)) {
       throw Object.assign(new Error("Select a saved customer resume before generating a draft."), {status:400});
     }
+    let expectedSourceKey = body.expectedResumeSourceKey;
+    let expectedFileKey = body.expectedResumeFileKey;
+    if (expectedSourceKey !== undefined && (typeof expectedSourceKey !== "string" || !/^[a-f0-9]{64}$/.test(expectedSourceKey))) {
+      throw Object.assign(new Error("Invalid resume source. Reload the page and try again."), {status:400});
+    }
+    if(expectedFileKey!==undefined && (typeof expectedFileKey!=="string" || (expectedFileKey!=="" && !/^[a-f0-9]{64}$/.test(expectedFileKey))))throw Object.assign(new Error("Invalid uploaded resume source."),{status:400});
     const current = () => {
       const customer = accounts.getCustomer(request, body.customerId);
-      if (customer.revision !== body.expectedRevision || customer.resumeVersionId !== body.resumeVersionId) {
+      // Autosaves and job-board filters may change the record revision without changing the resume.
+      if (customer.resumeVersionId !== body.resumeVersionId || (expectedFileKey!==undefined && (customer.uploadedResume?.key || "")!==expectedFileKey) || (expectedSourceKey ? resumeSourceKey(customer.profile) !== expectedSourceKey : customer.revision !== body.expectedRevision)) {
         throw Object.assign(new Error("The resume changed. Close this draft and generate a new one."), {status:409});
       }
       return customer;
     };
     const customer = current();
+    expectedSourceKey = resumeSourceKey(customer.profile);
+    expectedFileKey=customer.uploadedResume?.key || "";
     let job;
     try { job = cleanJob(body.job); } catch (error) { throw Object.assign(error, {status:400}); }
     if (!job.roleDetails.trim()) throw Object.assign(new Error("This posting has no description to tailor against."), {status:422});
-    const key = draftKey(customer, job, ollamaBase);
+    const technologyConfirmations=confirmTechnologyUses(customer.profile,body.technologyConfirmations || [],job);
+    const key = draftKey(customer, job, ollamaBase,technologyConfirmations);
     for (const [entry, value] of resumeDraftCache) if (value.expires <= Date.now()) resumeDraftCache.delete(entry);
     const cached = resumeDraftCache.get(key);
     const draft = cached?.draft || await aiQueue.run(async () => {
       current();
-      return tailorResume(ollamaBase, customer.profile, job);
+      const pdf=accounts.getUploadedPdf(request,customer.id,customer.resumeVersionId);
+      const pdfSummary=pdf ? await readUploadedPdfSummary(pdf) : null;
+      current();
+      return tailorResume(ollamaBase, customer.profile, job,{technologyConfirmations,preservePdfLayout:!!pdf,pdfSummary});
     }, {key:`resume-tailor:${key}`});
-    current();
+    const latest = current();
     if (!cached) {
       if (resumeDraftCache.size >= 32) resumeDraftCache.delete(resumeDraftCache.keys().next().value);
       resumeDraftCache.set(key, {draft, expires:Date.now() + 15 * 60000});
     }
-    sendJson(response, 200, {ok:true, ...draft, cached:!!cached, sourceRevision:customer.revision, sourceResumeVersionId:customer.resumeVersionId});
+    sendJson(response, 200, {ok:true, ...draft, cached:!!cached, sourceRevision:latest.revision, sourceResumeVersionId:latest.resumeVersionId,sourceResumeFileKey:expectedFileKey});
   } catch (error) {
     sendJson(response, error.status || 503, {ok:false, error:error.status ? error.message : "Ollama could not create a valid draft. Check that your configured model is running, then try again."});
   }
@@ -546,7 +636,22 @@ const server = http.createServer((request, response) => {
     sendJson(response, 200, { ok: true });
     return;
   }
-  if (requestUrl.pathname === "/healthz" && request.method === "GET") {sendJson(response,200,{ok:true});return;}
+  if (requestUrl.pathname === "/healthz" && request.method === "GET") {sendJson(response,200,{ok:true,...(catalog ? {jobCatalog:catalogReady ? "ready" : "unavailable"} : {})});return;}
+  if(requestUrl.pathname==="/api/jobs/closure-webhook" && request.method==="POST") {
+    if(!catalog || !catalogReady || !catalogSettings.webhookSecret)return sendJson(response,503,{ok:false,error:"Job closure webhook is not configured."});
+    if(!allowRequest(`jobs-webhook:${request.socket.remoteAddress}`,300,60000))return sendJson(response,429,{ok:false,error:"Webhook rate limit reached."});
+    (async()=>{
+      try {
+        const raw = await readRawBody(request,100000);
+        if(!verifyWebhook(raw,request.headers,catalogSettings.webhookSecret))return sendJson(response,401,{ok:false,error:"Invalid webhook signature."});
+        const event = JSON.parse(raw.toString("utf8"));
+        if(!event || typeof event!=="object" || Array.isArray(event))return sendJson(response,400,{ok:false,error:"Invalid closure event."});
+        if(event.event!=="job.closed")return sendJson(response,200,{ok:true,ignored:true});
+        await catalog.closureEvent(event);
+        sendJson(response,200,{ok:true});
+      } catch(error) {sendJson(response,error instanceof SyntaxError || error.code==="INVALID_CLOSURE_EVENT" ? 400 : 503,{ok:false,error:"Job closure event could not be processed."});}
+    })();return;
+  }
   if(requestUrl.pathname==="/api/billing/webhook" && request.method==="POST") {
     if(!allowRequest(`billing-webhook:${request.socket.remoteAddress}`,300,60000)){response.setHeader("Retry-After","60");sendJson(response,429,{ok:false,error:"Webhook rate limit reached."});return;}
     billing.webhook(request,response,sendJson);return;
@@ -568,7 +673,8 @@ const server = http.createServer((request, response) => {
     const expensive = ["/api/jobs", "/api/ollama-extract", "/api/job-fit", "/api/resume-tailor"].includes(requestUrl.pathname);
     if (expensive) {
       const key = `${user.id}:${requestUrl.pathname}`;
-      if (activeRequests.has(key) || !allowRequest(key, requestUrl.pathname === "/api/job-fit" ? 120 : 20, 600000)) {
+      const unlimitedLocalSearch = !config.production && process.env.BILLING_ENFORCED === "0" && requestUrl.pathname === "/api/jobs";
+      if (activeRequests.has(key) || (!unlimitedLocalSearch && !allowRequest(key, requestUrl.pathname === "/api/job-fit" ? 120 : 20, 600000))) {
         response.setHeader("Retry-After", "60");
         sendJson(response, 429, { ok: false, error: "Please wait before starting another search or extraction." }); return;
       }
@@ -582,6 +688,18 @@ const server = http.createServer((request, response) => {
     try {sendJson(response,200,accounts.ownerStatistics(request));}
     catch(error){sendJson(response,error.status || 500,{ok:false,error:error.status?error.message:"Statistics could not be loaded."});}
     return;
+  }
+  if(requestUrl.pathname==="/api/owner/job-catalog") {
+    if(!isPlatformOwner(accounts.currentUser(request)))return sendJson(response,403,{ok:false,error:"Platform owner access is required."});
+    if(!catalog || !catalogReady)return sendJson(response,503,{ok:false,error:"The shared job database is unavailable or disabled."});
+    (async()=>{
+      try {
+        if(request.method==="GET")return sendJson(response,200,{ok:true,...await catalog.status()});
+        if(request.method!=="POST")return sendJson(response,405,{ok:false,error:"Method not allowed."});
+        if(!allowRequest("catalog-manual-sync",1,60000))return sendJson(response,429,{ok:false,error:"A catalog update was recently requested."});
+        sendJson(response,200,{ok:true,...await catalogWorker.runOnce()});
+      }catch{sendJson(response,503,{ok:false,error:"The catalog operation could not be completed."});}
+    })();return;
   }
   if (requestUrl.pathname === "/api/job-fit" && request.method === "POST") {
     handleJobFit(request, response);
@@ -642,16 +760,31 @@ let shuttingDown=false;
 async function shutdown() {
   if(shuttingDown)return;
   shuttingDown=true;
+  clearTimeout(catalogRetryTimer);
   aiQueue.close();
   stopManagedOllama();
   server.close();
+  if(catalogWorker)await catalogWorker.stop();
+  if(catalog)await catalog.close();
   await backups.stop();
   process.exit(0);
 }
 process.on("SIGINT",shutdown);
 process.on("SIGTERM",shutdown);
 
+async function initializeCatalog() {
+  if(!catalog || shuttingDown)return;
+  try {
+    await catalog.migrate();catalogReady=true;console.log("Shared PostgreSQL job catalog is ready.");
+    if(server.listening)catalogWorker.start();
+  } catch(error) {
+    console.error(`Shared job database is unavailable (${error.code || "CONNECTION_FAILED"}); paid fallback is disabled.`);
+    catalogRetryTimer=setTimeout(initializeCatalog,60000);catalogRetryTimer.unref();
+  }
+}
+
 async function startServer() {
+  await initializeCatalog();
   await startOllamaIfNeeded();
   server.on("error", (error) => {
     console.error(`Server failed to start: ${error.message}`);
@@ -660,6 +793,7 @@ async function startServer() {
   });
   server.listen(port, config.host, () => {
     backups.start();
+    if(catalogReady)catalogWorker.start();
     console.log(`TalentTrail running at http://127.0.0.1:${port}`);
     console.log(`Proxying Ollama at ${ollamaBase}`);
   });

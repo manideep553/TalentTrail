@@ -75,7 +75,10 @@ live launch. Those merchant decisions are not supplied by this code.
   provider may already have billed the request. Allowance is not reset by renewals
   or plan selection. Exhausted daily quotas return 429; unpaid/expired accounts 402.
 - `BILLING_ENFORCED=1` is the default. `0` is a development/test-only bypass and is
-  rejected when NODE_ENV is production. Keep the production default enabled.
+  rejected when NODE_ENV is production. In development, `0` also removes the
+  20-searches-per-10-minutes frequency cap on job searches. One search per account
+  runs at a time; authentication, AI request limits and business employee
+  allowances still apply. Keep the production default enabled.
 
 ## Verification and Operations
 

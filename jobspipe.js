@@ -1,8 +1,9 @@
 const { companySearchNames, parseCompanies } = require("./company-preferences");
 const { searchAliases, searchTitles } = require("./role-options");
+const { terms:technologyInputs } = require("./technology-input");
 
 function technologyTerms(value = []) {
-  const entries = Array.isArray(value) ? value : String(value).split(/[,\n]/);
+  const entries = technologyInputs(value);
   const seen = new Set();
   const terms = entries.filter(item => typeof item === "string").map(item => item.trim()).filter(item => {
     const key = item.toLowerCase();
@@ -21,6 +22,7 @@ function technologyTerms(value = []) {
 
 function groupedSearchPlan(body, geography) {
   const titles = searchTitles([], body.titles?.length ? body.titles : [body.title || "job"]);
+  if(!titles.length) throw Object.assign(new Error("Select a role or enter a short job title. Resume descriptions cannot be used as job titles."),{status:400});
   if (titles.length > 8) throw Object.assign(new Error("Choose up to 8 roles and job titles."), { status: 400 });
   const companies = parseCompanies(body.preferredCompanies);
   if (body.preferredCompaniesOnly && !companies.length) throw Object.assign(new Error("Add a preferred company first."), { status: 400 });
@@ -55,7 +57,7 @@ function nextTechnologyPage(plans, index, cursor, previousCursor = "") {
 }
 
 function searchFilters(plan, cursor = "", limit = 25) {
-  const filters = { job_title_or: [...new Set((plan.titles || [plan.title]).flatMap(searchAliases))], job_country_code_or: [plan.countryCode.toUpperCase()], limit, status: "active" };
+  const filters = { job_title_or: [...new Set((plan.titles || [plan.title]).flatMap(searchAliases))], job_country_code_or: [plan.countryCode.toUpperCase()], limit, status: "active", order_by:[{field:"posted_at",desc:true}] };
   if (plan.enrichTechnologies) filters.include_technologies = true;
   if (plan.technologyStage === "matched" && plan.technologies.length) filters.description_or = plan.technologies;
   if (plan.technologyStage === "unspecified" && plan.technologies.length) filters.description_not = plan.technologies;
@@ -72,11 +74,11 @@ function searchFilters(plan, cursor = "", limit = 25) {
   return filters;
 }
 
-async function searchJobsPipe(apiKey, plan, { cursor = "", limit = 25 } = {}, fetchImpl = fetch) {
+async function searchJobsPipe(apiKey, plan, { cursor = "", limit = 25, deadline = Infinity } = {}, fetchImpl = fetch) {
   let response;
   try {
     response = await fetchImpl("https://api.jobspipe.dev/v1/jobs/search", {
-      method: "POST", redirect: "error", signal: AbortSignal.timeout(30000),
+      method: "POST", redirect: "error", signal: AbortSignal.timeout(Math.max(1,Math.min(30000,deadline-Date.now()))),
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify(searchFilters(plan, cursor, limit))
     });
@@ -95,14 +97,15 @@ async function searchJobsPipe(apiKey, plan, { cursor = "", limit = 25 } = {}, fe
   return { jobs: data.data.filter(job => job && typeof job === "object"), cursor: typeof data.metadata?.next_cursor === "string" ? data.metadata.next_cursor : "" };
 }
 
-async function searchJobsPipeBatch(apiKey, plan, { cursor = "", limit = 200 } = {}, fetchImpl = fetch) {
+async function searchJobsPipeBatch(apiKey, plan, { cursor = "", limit = 200, maxRequests = 8, deadline = Infinity } = {}, fetchImpl = fetch) {
   const jobs = [];
   const seen = new Set();
   let warning = "";
-  for (let request = 0; request < 8 && jobs.length < limit; request += 1) {
+  for (let request = 0; request < Math.min(8, maxRequests) && jobs.length < limit; request += 1) {
+    if (Date.now() >= deadline) {warning="Search time limit reached. More postings can be loaded from the next page.";break;}
     const previous = cursor;
     let page;
-    try { page = await searchJobsPipe(apiKey, plan, { cursor, limit:limit - jobs.length }, fetchImpl); }
+    try { page = await searchJobsPipe(apiKey, plan, { cursor, limit:limit - jobs.length, deadline }, fetchImpl); }
     catch (error) {
       if (!jobs.length) throw error;
       warning = `Partial batch loaded. ${error.message}`;
@@ -116,4 +119,32 @@ async function searchJobsPipeBatch(apiKey, plan, { cursor = "", limit = 200 } = 
   return { jobs, cursor, warning };
 }
 
-module.exports = { groupedSearchPlan, technologySearchPlans, technologyGroup, nextTechnologyPage, searchFilters, searchJobsPipe, searchJobsPipeBatch, technologyTerms };
+async function searchTechnologyBatch(apiKey, plans, {pending = null, limit = 400, deadline = Infinity} = {}, fetchImpl = fetch) {
+  const work = pending || plans.map((_,planIndex)=>({planIndex,cursor:""}));
+  if (!work.length) return {jobs:[],pending:[],warning:""};
+  const portions = work.map((entry,index)=>({...entry,limit:Math.floor(limit/work.length)+(index < limit % work.length ? 1 : 0)}));
+  const pages = await Promise.allSettled(portions.map(entry => entry.limit
+    ? searchJobsPipeBatch(apiKey, plans[entry.planIndex], {...entry,deadline,maxRequests:Math.max(1,Math.floor(8/work.length))}, fetchImpl)
+    : Promise.resolve(null)));
+  const jobs = [], next = [], warnings = [], classificationWarnings = [];
+  let successful = 0, scanned = 0;
+  for (let index=0; index<pages.length; index++) {
+    const entry=work[index], result=pages[index], plan=plans[entry.planIndex];
+    if (result.status === "rejected") {warnings.push(result.reason.message);next.push(entry);continue;}
+    if (!result.value) {next.push(entry);continue;}
+    successful++;
+    const page=result.value;
+    scanned+=page.jobs.length;
+    for (const job of page.jobs) {
+      const group=technologyGroup(job,plan);
+      if (group) jobs.push({job,group});
+    }
+    if (page.jobs.some(job=>!Array.isArray(job.technologies)) && plan.technologyStage !== "all") classificationWarnings.push("JobsPipe omitted technology data for some postings; those postings could not be classified.");
+    if (page.warning) warnings.push(page.warning);
+    if (page.cursor) next.push({...entry,cursor:page.cursor});
+  }
+  if (!successful) throw pages.find(result=>result.status === "rejected").reason;
+  return {jobs,pending:next,scanned,warning:[...new Set(warnings)].join(" "),classificationWarning:[...new Set(classificationWarnings)].join(" ")};
+}
+
+module.exports = { groupedSearchPlan, technologySearchPlans, technologyGroup, nextTechnologyPage, searchFilters, searchJobsPipe, searchJobsPipeBatch, searchTechnologyBatch, technologyTerms };

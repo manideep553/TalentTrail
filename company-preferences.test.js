@@ -18,6 +18,11 @@ test("Microsoft legal/regional names match, but Microsoft product consultants do
   assert.equal(companySearchName("TCS"), "Tata Consultancy Services");
   assert.deepEqual(parseCompanies(["TCS", "Tata Consultancy Services"]), ["TCS"]);
 });
+test("Amazon.com matches Amazon, but Amazon-branded unrelated companies do not",()=>{
+  for(const name of ["Amazon","Amazon.com","Amazon.com, Inc."]) assert.equal(companyMatches(name,"Amazon"),true);
+  for(const name of ["AMAZON INFOSOLUTION PVT LTD","Amazon consultants","Amazon Partner Recruiting"]) assert.equal(companyMatches(name,"Amazon"),false);
+  assert.deepEqual(parseCompanies(["Amazon","Amazon.com"]),["Amazon"]);
+});
 
 test("preferred employers come first in order; unrelated names and ordinary jobs retain their order", () => {
   const jobs = [

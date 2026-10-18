@@ -68,4 +68,4 @@ function locationSearchPlans(body, geography) {
   return plans;
 }
 function locationQueries(body, geography) { return [...new Set(locationSearchPlans(body, geography).map(plan => plan.query))]; }
-module.exports = { searchLocations, resolveGeography, locationQueries, locationSearchPlans };
+module.exports = { searchLocations, resolveGeography, locationQueries, locationSearchPlans, normalizeLocation:normalize };

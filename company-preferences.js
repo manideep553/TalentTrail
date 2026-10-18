@@ -5,6 +5,7 @@
       .replace(/(?:\s+(?:incorporated|inc|limited|ltd|llc|corporation|corp|plc|private|pvt))+$/, "");
   }
   const aliases = [
+    ["Amazon", "Amazon.com"],
     ["Meta", "Meta Platforms"],
     ["Tata Consultancy Services", "TCS"],
     ["International Business Machines", "IBM"],

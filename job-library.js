@@ -23,13 +23,15 @@
   function cleanJob(input) {
     if (!input || typeof input !== "object" || !postingKey(input)) throw new Error("A valid job posting is required.");
     const job = {};
-    for (const key of ["id", "providerId", "title", "company", "url", "source", "location", "workMode", "requiredExperience", "experienceDetails", "posted", "postedAt", "technologyGroup"]) {
+    for (const key of ["id", "providerId", "title", "company", "url", "source", "location", "workMode", "requiredExperience", "experienceDetails", "posted", "postedAt", "salary", "technologyGroup"]) {
       job[key] = typeof input[key] === "string" ? input[key].slice(0, key === "url" ? 4096 : 500) : "";
     }
     if (!job.title || !job.company) throw new Error("Job title and company are required.");
     job.roleDetails = typeof input.roleDetails === "string" ? input.roleDetails.slice(0, 60000) : "";
     if (Number.isFinite(input.profileMatch)) job.profileMatch = Math.max(0, Math.min(1, input.profileMatch));
-    if (["lower", "current"].includes(input.experienceGroup)) job.experienceGroup = input.experienceGroup;
+    if (["lower", "current", "unspecified"].includes(input.experienceGroup)) job.experienceGroup = input.experienceGroup;
+    if (Array.isArray(input.postingTechnologies)) job.postingTechnologies = input.postingTechnologies.filter(item=>item && typeof item.name === "string").slice(0,64)
+      .map(item=>({name:item.name.slice(0,100),slug:String(item.slug || "").slice(0,100)}));
     if (typeof input.resumeVersionId === "string") job.resumeVersionId = input.resumeVersionId.slice(0,100);
     job.matchedSkills = Array.isArray(input.matchedSkills) ? input.matchedSkills.filter(item => typeof item === "string").slice(0, 30).map(item => item.slice(0, 100)) : [];
     if (input.assessment && typeof input.assessment === "object" && !Array.isArray(input.assessment)) {
@@ -53,14 +55,41 @@
     }
     return result;
   }
-  function filterJobs(jobs, records, view = "results", workMode = "all") {
+  const companyKey = value => typeof value === "string" ? value.normalize("NFKC").trim().replace(/\s+/g," ").toLowerCase() : "";
+  function companySelection(value) {
+    const companies=new Map();
+    for(const name of Array.isArray(value) ? value : [value]) {
+      const key=companyKey(name);
+      if(key && !companies.has(key))companies.set(key,name.trim().replace(/\s+/g," "));
+    }
+    return [...companies.values()];
+  }
+  const companySearchKey = (companies,workMode="all") => JSON.stringify([companySelection(companies).map(companyKey).sort(),workMode]);
+  function canLoadMore(search,companies=[],workMode="all") {
+    if(search.resultLimitReached)return false;
+    if(companySelection(companies).length && search.searchId)return search.companyContinuations?.[companySearchKey(companies,workMode)]!==false;
+    return Boolean(search.hasMore);
+  }
+  function companyFacets(jobs) {
+    const companies=new Map();
+    for (const job of jobs) {
+      const key=companyKey(job.company);
+      if(!key)continue;
+      const entry=companies.get(key) || {name:job.company.trim().replace(/\s+/g," "),count:0};
+      entry.count++;
+      companies.set(key,entry);
+    }
+    return [...companies.values()].sort((a,b)=>a.name.localeCompare(b.name,undefined,{sensitivity:"base"}));
+  }
+  function filterJobs(jobs, records, view = "results", workMode = "all", companies = []) {
+    const selectedCompanies=new Set(companySelection(companies).map(companyKey));
     return jobs.filter(job => {
       const state = records.get(postingKey(job));
       const visible = view === "applied" ? isApplied(state) : view === "hidden" ? state?.hidden : view === "saved" ? state?.saved && !state.hidden : !job.libraryJob && !state?.hidden;
-      return visible && (workMode === "all" || job.workMode === workMode);
+      return visible && (workMode === "all" || job.workMode === workMode) && (!selectedCompanies.size || selectedCompanies.has(companyKey(job.company)));
     });
   }
-  const api = { postingKey, cleanJob, statuses, isApplied, progress, mergeJobs, filterJobs };
+  const api = { postingKey, cleanJob, statuses, isApplied, progress, mergeJobs, filterJobs, companyKey, companySelection, companySearchKey, canLoadMore, companyFacets };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.jobLibrary = api;
 })(typeof window !== "undefined" ? window : globalThis);

@@ -183,29 +183,38 @@ function createBusinessAdmin({db, requireUser, customerForUser, readJsonBody, se
     });
   }
   function cachedUsage(user) {db.prepare("INSERT INTO business_search_usage VALUES(?,?,?,?,?,?)").run(randomUUID(),user.businessId,user.id,dayKey(now()),"cached",now());}
-  async function search(user,filters,fetchPage) {
-    if(user.role!=="business")return fetchPage();
+  // Cache raw pages separately, but reserve only one allowance for the logical search.
+  async function searchBatch(user,operation) {
+    if(user.role!=="business")return operation((_filters,fetchPage)=>fetchPage());
+    let reservation=null, cacheHit=false;
+    async function fetchCachedPage(filters,fetchPage) {
     const key=searchKey(filters), pendingKey=`${user.businessId}:${key}`;
     const cached=db.prepare("SELECT payload FROM business_search_cache WHERE business_id=? AND content_key=? AND expires>?").get(user.businessId,key,now());
-    if(cached){cachedUsage(user);return JSON.parse(cached.payload);}
-    if(inFlight.has(pendingKey)){const page=await inFlight.get(pendingKey);cachedUsage(user);return structuredClone(page);}
-    const reservation=reserve(user);
+    if(cached){cacheHit=true;return JSON.parse(cached.payload);}
+    if(inFlight.has(pendingKey)){const page=await inFlight.get(pendingKey);cacheHit=true;return structuredClone(page);}
+    if(!reservation)reservation=reserve(user);
     const pending=(async()=>{
       try {
         const page=await Promise.resolve().then(fetchPage);
-        db.prepare("UPDATE business_search_usage SET status='done' WHERE id=?").run(reservation);
         if(!page.warning) {
           db.prepare("DELETE FROM business_search_cache WHERE expires<=?").run(now());
           db.prepare("INSERT INTO business_search_cache VALUES(?,?,?,?) ON CONFLICT(business_id,content_key) DO UPDATE SET payload=excluded.payload,expires=excluded.expires").run(user.businessId,key,JSON.stringify(page),now()+15*60000);
           db.prepare("DELETE FROM business_search_cache WHERE business_id=? AND content_key NOT IN(SELECT content_key FROM business_search_cache WHERE business_id=? ORDER BY expires DESC LIMIT 100)").run(user.businessId,user.businessId);
         }
         return page;
-      }catch(error){db.prepare("UPDATE business_search_usage SET status='failed' WHERE id=?").run(reservation);throw error;}
-      finally{inFlight.delete(pendingKey);}
+      }finally{inFlight.delete(pendingKey);}
     })();
     inFlight.set(pendingKey,pending);
     return structuredClone(await pending);
+    }
+    try {
+      const result=await operation(fetchCachedPage);
+      if(reservation)db.prepare("UPDATE business_search_usage SET status='done' WHERE id=?").run(reservation);
+      else if(cacheHit)cachedUsage(user);
+      return result;
+    }catch(error){if(reservation)db.prepare("UPDATE business_search_usage SET status='failed' WHERE id=?").run(reservation);throw error;}
   }
-  return {route,work,search};
+  function search(user,filters,fetchPage) {return searchBatch(user,fetchCachedPage=>fetchCachedPage(filters,fetchPage));}
+  return {route,work,search,searchBatch};
 }
 module.exports={createBusinessAdmin,dayKey,searchKey};

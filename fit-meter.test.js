@@ -1,9 +1,71 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { summarize, rankJobs } = require("./fit-meter");
-test("best-match ordering puts lower-experience jobs first and ranks within each group", () => {
+const { summarize, rankJobs, matchScore, annotateJob, percentage, barScores } = require("./fit-meter");
+test("technology and profile fit are independent of posting freshness", () => {
+  const now=Date.UTC(2026,9,15), profile={yearsOfExperience:4,technologies:"ReactJS, Node.js, JS"};
+  const job={requiredExperience:"4+ YOE",postedAt:"2026-10-15",postingTechnologies:[{name:"React"},{name:"NodeJS"},{name:"JavaScript"}]};
+  assert.equal(matchScore(job,profile,now).percentage,67);
+  assert.deepEqual(barScores({matchScore:matchScore(job,profile,now)}),{technology:100,other:33});
+  const partial={...job,postingTechnologies:[{name:"React"},{name:"Java"}]};
+  assert.equal(matchScore(partial,profile,now).percentage,42);
+  assert.equal(matchScore({...job,requiredExperience:"5 YOE"},profile,now).percentage,50);
+  assert.equal(matchScore({...job,requiredExperience:"3 YOE"},profile,now).percentage,67);
+  for (const postedAt of ["","2026-09-01","2027-01-01"]) assert.deepEqual(matchScore({...job,postedAt},profile,now),matchScore(job,profile,now));
+  assert.equal(matchScore({...job,postingTechnologies:[]},{...profile,technologies:""},now).technologies,0);
+  assert.equal(matchScore(job,{...profile,yearsOfExperience:null},now).experience,0);
+  assert.equal(matchScore({...job,requiredExperience:""},profile,now).experience,0);
+  assert.equal(matchScore({...job,postingTechnologies:[{name:"JavaScript"}]},{...profile,technologies:"Java"},now).technologies,0);
+});
+
+test("verified AI technology checks refine only the technology bar", () => {
+  const now=Date.UTC(2026,9,15), profile={yearsOfExperience:3,technologies:"React, NodeJS"};
+  const job={requiredExperience:"3 YOE",postedAt:"2026-10-15",postingTechnologies:[{name:"React"},{name:"NodeJS"}]};
+  const before=matchScore(job,profile,now);
+  job.assessment={technologyChecks:[{name:"React",matched:true},{name:"ReactJS",matched:true},{name:"Node.js",matched:false}]};
+  const after=matchScore(job,profile,now);
+  assert.equal(after.technologies,0.5); assert.equal(after.percentage,42);
+  assert.equal(after.experience,before.experience); assert.equal(after.other,before.other);
+});
+
+test("profile fit equally combines experience, role and requirements without technology credit",()=>{
+  const profile={yearsOfExperience:3.75,technologies:"React"};
+  const job={requiredExperience:"4 YOE",postingTechnologies:[{name:"React"}],assessment:{role:{status:"aligned"},requirements:{status:"gap"}}};
+  const score=matchScore(job,profile);
+  assert.deepEqual(barScores({matchScore:score}),{technology:100,other:58});
+  const missingTechnology=matchScore({...job,postingTechnologies:[{name:"Java"}]},profile);
+  assert.equal(missingTechnology.technologies,0);assert.equal(missingTechnology.other,score.other);
+  const complete=matchScore({...job,requiredExperience:"3 YOE",assessment:{role:{status:"aligned"},requirements:{status:"aligned"}}},profile);
+  assert.deepEqual(barScores({matchScore:complete}),{technology:100,other:100});
+  const unknown=matchScore({...job,requiredExperience:"",assessment:{}},profile);
+  assert.deepEqual(barScores({matchScore:unknown}),{technology:100,other:0});
+});
+
+test("legacy freshness percentages never become either bar",()=>{
+  const job={matchScore:{version:3,percentage:96,posted:0.92,technologies:0.5,experience:1}};
+  assert.deepEqual(barScores(job),{technology:50,other:33});
+  assert.equal(percentage(job),42);
+  assert.deepEqual(barScores({profileMatch:0.96}),{technology:0,other:0});
+});
+
+test("default ranking prioritizes newest postings, then number of shared technologies", () => {
+  const now=Date.UTC(2026,9,15), profile={yearsOfExperience:3,technologies:"React"};
+  const jobs=[{id:"recent",requiredExperience:"3 YOE",postingTechnologies:[{name:"React"}],postedAt:"2026-10-14"},
+    {id:"earliest",requiredExperience:"3 YOE",postingTechnologies:[{name:"React"}],postedAt:"2026-09-01"},
+    {id:"unknown",requiredExperience:"3 YOE",postingTechnologies:[{name:"React"}],postedAt:""}];
+  jobs.forEach(job=>annotateJob(job,profile,now));
+  assert.deepEqual(rankJobs(jobs,"best").map(job=>job.id),["recent","earliest","unknown"]);
+  assert.deepEqual(rankJobs(jobs,"oldest").map(job=>job.id),["earliest","recent","unknown"]);
+  assert.deepEqual(rankJobs(jobs,"newest").map(job=>job.id),["recent","earliest","unknown"]);
+  const overlap=[{id:"one",postedAt:"2026-10-14",matchScore:{technologyMatches:1,technologies:1,percentage:99}},
+    {id:"three",postedAt:"2026-10-14",matchScore:{technologyMatches:3,technologies:0.75,percentage:70}},
+    {id:"old-perfect",postedAt:"2026-10-13",matchScore:{technologyMatches:5,technologies:1,percentage:100}},
+    {id:"latest",postedAt:"2026-10-15",matchScore:{technologyMatches:0,technologies:0,percentage:50}}];
+  assert.deepEqual(rankJobs(overlap).map(job=>job.id),["latest","three","one","old-perfect"]);
+});
+
+test("best-match ordering follows the displayed percentage across experience groups", () => {
   const jobs = [{id:"current",experienceGroup:"current",profileMatch:1}, {id:"lower-low",experienceGroup:"lower",profileMatch:0.2}, {id:"lower-high",experienceGroup:"lower",profileMatch:0.8}];
-  assert.deepEqual(rankJobs(jobs,"best").map(job=>job.id),["lower-high","lower-low","current"]);
+  assert.deepEqual(rankJobs(jobs,"best").map(job=>job.id),["current","lower-high","lower-low"]);
 });
 test("best profile match favors technology coverage and nearby experience, then uses AI evidence", () => {
   const { profileScore } = require("./fit-meter");
@@ -11,10 +73,11 @@ test("best profile match favors technology coverage and nearby experience, then 
   const good={id:"good",requiredExperience:"3+ YOE",postingTechnologies:[{name:"React"},{name:"NodeJS"}]};
   const poor={id:"poor",requiredExperience:"2+ YOE",postingTechnologies:[{name:"Java"}]};
   good.profileMatch=profileScore(good,profile); poor.profileMatch=profileScore(poor,profile);
-  assert.equal(good.profileMatch,1);
+  assert.equal(good.profileMatch,0.67);
   assert.deepEqual(rankJobs([poor,good],"best").map(job=>job.id),["good","poor"]);
-  poor.assessment={experience:{status:"aligned"},technologies:{status:"aligned"},technologyChecks:[{matched:true}]};
-  good.assessment={experience:{status:"aligned"},technologies:{status:"gap"},technologyChecks:[{matched:false}]};
+  poor.assessment={experience:{status:"aligned"},technologies:{status:"aligned"},technologyChecks:[{name:"Java",matched:true}]};
+  good.assessment={experience:{status:"aligned"},technologies:{status:"gap"},technologyChecks:[{name:"React",matched:false}]};
+  annotateJob(poor,profile); annotateJob(good,profile);
   assert.equal(rankJobs([good,poor],"best")[0].id,"poor");
 });
 
@@ -37,36 +100,39 @@ test("missing, partial and malformed assessments never become positive matches",
   assert.equal(partial.unknown, 1);
   assert.equal(summarize({}).aligned, 0);
 });
-test("role and requirements no longer contribute to health or ranking", () => {
+test("role and requirements contribute to Profile fit without changing legacy summaries", () => {
   const result = summarize({ experience: { status: "aligned" }, technologies: { status: "aligned" }, requirements: { status: "aligned" } });
   assert.equal(result.label, "2 / 2 checks aligned");
   assert.equal(result.segments.find(item => item.key === "role"), undefined);
   assert.equal(result.segments.find(item => item.key === "requirements"), undefined);
   const a = { assessment: { experience: { status: "aligned" }, role: { status: "gap" } } };
   const b = { assessment: { experience: { status: "aligned" }, role: { status: "aligned" }, requirements: { status: "aligned" } } };
-  assert.deepEqual(rankJobs([a, b]), [a, b]);
+  assert.deepEqual(barScores(a),{technology:0,other:33});
+  assert.deepEqual(barScores(b),{technology:0,other:100});
+  assert.deepEqual(rankJobs([a, b]), [b, a]);
 });
 
-test("each check renders its own labeled binary health bar in one row", () => {
+test("job health shows two accessible labeled percentage bars in the shared row", () => {
   const fs = require("node:fs");
   const vm = require("node:vm");
   const source = fs.readFileSync(require.resolve("./app.js"), "utf8");
-  const context = vm.createContext({ window: { fitMeter: { summarize } }, escapeHtml: String });
+  const context = vm.createContext({ window: { fitMeter: { barScores } }, escapeHtml: String });
   vm.runInContext(source.slice(source.indexOf("function resumeMatchMarkup("), source.indexOf("function showJobAssessment(")), context);
-  const html = context.resumeMatchMarkup({ assessment: { experience: { status: "aligned" }, technologies: { status: "gap" }, role: { status: "unknown" }, requirements: { status: "aligned" } } });
+  const html = context.resumeMatchMarkup({matchScore:{technologies:0.75,other:1/3}});
   assert.equal((html.match(/role="meter"/g) || []).length, 2);
-  assert.equal((html.match(/data-matched="true"/g) || []).length, 1);
-  assert.equal((html.match(/data-matched="false"/g) || []).length, 1);
-  for (const label of ["YOE", "Technologies"]) assert.ok(html.includes(`aria-label="${label}"`));
-  for (const label of ["Role", "Requirements"]) assert.equal(html.includes(`aria-label="${label}"`), false);
-  assert.equal(html.includes("Gap / not demonstrated"), false);
-  assert.equal(html.includes("Requirements gap"), false);
+  assert.ok(html.includes('value="75" max="100"'));
+  assert.ok(html.includes('aria-label="Technology match"'));
+  assert.ok(html.includes('aria-label="Profile fit"'));
+  assert.ok(html.includes('>Profile fit</span>'));
+  assert.equal(html.includes('Other fit'),false);
+  assert.ok(html.includes('aria-valuetext="75% match"'));
+  assert.ok(html.includes('>75%</span>'));assert.ok(html.includes('>33%</span>'));
+  for (const text of ["AI review","Reviewing","Profile match"]) assert.equal(html.includes(text),false);
   const pending = context.resumeMatchMarkup({ fitPending: true });
-  assert.equal((pending.match(/data-matched="false"/g) || []).length, 2);
-  assert.ok(pending.includes('aria-busy="true"'));
-  const proportional = context.resumeMatchMarkup({ assessment: { technologies: { status: "gap" }, technologyChecks: [{ matched: true }, { matched: true }, { matched: false }] } });
-  assert.ok(proportional.includes('value="0.6666666666666666"'));
-  assert.ok(proportional.includes('aria-valuetext="2 of 3 required technologies matched"'));
+  assert.ok(pending.includes('>0%</span>'));
+  assert.equal(pending.includes("Reviewing"),false);
+  const css=fs.readFileSync(require.resolve("./styles.css"),"utf8");
+  assert.match(css,/\.job-health\s*\{[^}]*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/);
 });
 
 test("technology bar grows proportionally without changing the other binary checks", () => {
@@ -100,10 +166,16 @@ test("equal health uses company priority, then preserves original order", () => 
 test("equal-YOE technology matches precede the supplemental no-detection group", () => {
   const jobs = [{ id:"supplemental", technologyGroup:"unspecified", assessment:{experience:{status:"aligned"},technologies:{status:"aligned"}} },
     { id:"matched", technologyGroup:"matched", assessment:null }];
+  for (const job of jobs) {
+    job.requiredExperience="3 YOE";
+    job.assessment=null;
+    job.postingTechnologies=job.id === "matched" ? [{name:"React"}] : [];
+    annotateJob(job,{yearsOfExperience:3,technologies:"React"});
+  }
   assert.deepEqual(rankJobs(jobs).map(job=>job.id), ["matched", "supplemental"]);
 });
 
-test("lower required YOE comes first across all groups, with health breaking equal-YOE ties", () => {
+test("explicit experience sort keeps lower required YOE first with health breaking ties", () => {
   const aligned = { experience:{status:"aligned"},technologies:{status:"aligned"} };
   const jobs = [
     {id:"five",requiredExperience:"5+ YOE",assessment:aligned,technologyGroup:"matched"},
@@ -113,7 +185,7 @@ test("lower required YOE comes first across all groups, with health breaking equ
     {id:"unknown",assessment:aligned,technologyGroup:"matched"},
     {id:"supplemental",requiredExperience:"0 YOE",assessment:aligned,technologyGroup:"unspecified"}
   ];
-  assert.deepEqual(rankJobs(jobs).map(job=>job.id), ["supplemental","two","three-high","three-low","five","unknown"]);
+  assert.deepEqual(rankJobs(jobs,"experience").map(job=>job.id), ["supplemental","two","three-high","three-low","five","unknown"]);
   assert.equal(jobs[0].id,"five");
 });
 test("newest and technology sort modes override the default experience order", () => {

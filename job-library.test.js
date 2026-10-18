@@ -1,6 +1,62 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { postingKey, cleanJob, mergeJobs, filterJobs } = require("./job-library");
+const { postingKey, cleanJob, mergeJobs, filterJobs, companyFacets, companySelection, companySearchKey, canLoadMore } = require("./job-library");
+test("job cards retain the applied checkbox without the applicant attribution banner",()=>{
+  const source=require("node:fs").readFileSync(require.resolve("./app.js"),"utf8");
+  const renderer=source.slice(source.indexOf("function renderJobSearchResults("),source.indexOf("function updateJobPagination("));
+  assert.match(renderer,/data-applied-job=/);
+  assert.match(renderer,/window\.jobLibrary\.isApplied\(state\) \? "checked"/);
+  assert.match(renderer,/appliedTimeMarkup\(state\)/);
+  assert.doesNotMatch(renderer,/already-applied-note|appliedName/);
+  assert.match(source,/window\.jobLibrary\.isApplied\(record\) && !window\.confirm\(`Already applied/);
+});
+test("applied timestamps show only the stored date and local time, hiding missing and undone values",()=>{
+  const vm=require("node:vm"),source=require("node:fs").readFileSync(require.resolve("./app.js"),"utf8");
+  const context=vm.createContext({window:{jobLibrary:require("./job-library")},escapeHtml:value=>String(value).replace(/&/g,"&amp;").replace(/"/g,"&quot;").replace(/</g,"&lt;"),
+    Intl:{DateTimeFormat:function(_locale,options){return new Intl.DateTimeFormat("en-GB",{...options,timeZone:"Asia/Kolkata"});}}});
+  vm.runInContext(source.slice(source.indexOf("function appliedTimeMarkup("),source.indexOf("function renderJobSearchResults(")),context);
+  const record={status:"applied",appliedAt:"2026-10-16T12:04:05.000Z",appliedName:"Venkat"},html=context.appliedTimeMarkup(record);
+  assert.match(html,/datetime="2026-10-16T12:04:05.000Z"/);assert.match(html,/16 Oct 2026/);assert.match(html,/05:34:05/);
+  assert.doesNotMatch(html,/Venkat|Already applied/);
+  assert.equal(context.appliedTimeMarkup({...record,status:"opened"}),"");
+  for(const appliedAt of [undefined,null,"","invalid"])assert.equal(context.appliedTimeMarkup({...record,appliedAt}),"");
+});
+test("selected company paging remains available after the broad search ends and tracks each selection independently",()=>{
+  const key=companySearchKey(["Microsoft","Google"]);
+  assert.equal(key,companySearchKey([" google ","MICROSOFT"]));
+  const search={searchId:"root",hasMore:false};
+  assert.equal(canLoadMore(search,[]),false);
+  assert.equal(canLoadMore(search,["Microsoft"]),true);
+  search.companyContinuations={[key]:false};
+  assert.equal(canLoadMore(search,["Google","Microsoft"]),false);
+  assert.equal(canLoadMore(search,["Microsoft"]),true);
+  assert.equal(canLoadMore(search,["Google","Microsoft"],"Remote"),true);
+  search.resultLimitReached=true;
+  assert.equal(canLoadMore(search,["Microsoft"]),false);
+});
+test("company selections support multiple employers and legacy single selections",()=>{
+  assert.deepEqual(companySelection([" Microsoft ","GOOGLE","microsoft","",null]),["Microsoft","GOOGLE"]);
+  assert.deepEqual(companySelection("Microsoft"),["Microsoft"]);
+  assert.deepEqual(companySelection(undefined),[]);
+  const jobs=[{company:"Microsoft",workMode:"Remote"},{company:"Google",workMode:"Hybrid"},{company:"Apple",workMode:"Remote"},{company:"Microsoft consultants",workMode:"Remote"}];
+  assert.deepEqual(filterJobs(jobs,new Map(),"results","all",["microsoft","Google"]),jobs.slice(0,2));
+  assert.deepEqual(filterJobs(jobs,new Map(),"results","Remote",["Microsoft","Google"]),[jobs[0]]);
+  assert.deepEqual(filterJobs(jobs,new Map(),"results","all",[]),jobs);
+});
+test("company facets include all loaded employers with alphabetical names and counts",()=>{
+  const jobs=[{company:"Microsoft"},{company:" Google "},{company:"microsoft"},{company:"Amazon.com"},{company:"Amazon Infosolution"},{company:""}];
+  assert.deepEqual(companyFacets(jobs),[{name:"Amazon Infosolution",count:1},{name:"Amazon.com",count:1},{name:"Google",count:1},{name:"Microsoft",count:2}]);
+});
+test("company filtering is exact and composes with work mode and saved/applied views",()=>{
+  const jobs=[{company:"Microsoft",url:"https://example.test/jobs/1",workMode:"Remote"},{company:"Microsoft consultants",url:"https://example.test/jobs/2",workMode:"Remote"},
+    {company:"MICROSOFT",url:"https://example.test/jobs/3",workMode:"Hybrid"},{company:"Google",url:"https://example.test/jobs/4",workMode:"Remote"}];
+  const records=new Map([[postingKey(jobs[0]),{saved:true,status:"applied"}]]);
+  assert.deepEqual(filterJobs(jobs,records,"results","all"," microsoft "),[jobs[0],jobs[2]]);
+  assert.deepEqual(filterJobs(jobs,records,"results","Remote","Microsoft"),[jobs[0]]);
+  assert.deepEqual(filterJobs(jobs,records,"saved","all","Microsoft"),[jobs[0]]);
+  assert.deepEqual(filterJobs(jobs,records,"applied","all","Google"),[]);
+  assert.equal(filterJobs(jobs,records,"results","all","").length,4);
+});
 test("personal progress counts only the supplied customer's records and current stages", () => {
   const { progress } = require("./job-library");
   const records = [{saved:true,status:"applied"},{saved:true,hidden:true,status:"interview"},{status:"offer"},{status:"rejected"},{status:"opened"}];

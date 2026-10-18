@@ -155,3 +155,18 @@ test("failed searches release allowance and cache expires; limits reset on India
   assert.equal(searchKey({a:["B","A"],b:1}),searchKey({b:1,a:["A","B"]}));
   assert.notEqual(searchKey({q:"A",cursor:"1"}),searchKey({q:"A",cursor:"2"}));
 });
+
+test("a multi-page search uses one allowance and reuses raw pages for another customer",async t=>{
+  const f=await fixture(t),req=()=>f.request(f.employee.cookie),eid=f.employee.data.user.id;
+  await f.call(`/api/business/employees/${eid}/limit`,"PUT",{dailyLimit:1},f.admin.cookie);
+  let calls=0;
+  const load=fetchPage=>Promise.all([0,1,2].map(cursor=>fetchPage({q:"Engineer",cursor},async()=>{calls++;return {jobs:[{id:cursor}]};})));
+  const pages=await f.accounts.businessSearchBatch(req(),load);
+  assert.equal(pages.length,3);assert.equal(calls,3);
+  pages[0].jobs[0].assessment={private:true};
+  const cached=await f.accounts.businessSearchBatch(req(),load);
+  assert.equal(cached[0].jobs[0].assessment,undefined);assert.equal(calls,3);
+  const dashboard=(await f.call("/api/business/dashboard","GET",{},f.admin.cookie)).data;
+  assert.equal(dashboard.employees[0].used,1);assert.equal(dashboard.employees[0].cacheHits,1);
+  await assert.rejects(f.accounts.businessSearchBatch(req(),fetchPage=>fetchPage({q:"New search"},async()=>({jobs:[]}))),{status:429});
+});

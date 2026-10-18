@@ -43,7 +43,7 @@ test("HTTP billing enforces paid search quotas, validates unauthenticated webhoo
     assert.equal((await call("/api/billing",one.headers)).data.usage.used,1);
     await call(`/api/jobs/saved?customerId=${one.id}`,one.headers);
     assert.equal((await call("/api/billing",one.headers)).data.usage.used,1);
-    const second=await call(`/api/jobs?continuation=${first.data.continuation}`,one.headers);assert.equal(second.status,200);
+    const second=await call(query(one),one.headers);assert.equal(second.status,200);
     assert.equal((await call("/api/billing",one.headers)).data.usage.used,2);
     const providerBefore=await fs.readFile(log,"utf8");
     assert.equal((await call(query(one),one.headers)).status,429);

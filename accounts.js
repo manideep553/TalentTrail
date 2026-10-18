@@ -3,11 +3,14 @@ const {allowedOrigin} = require("./hosting-config");
 const {isPlatformOwner,ownerStatistics} = require("./owner-stats");
 const {createBusinessAdmin} = require("./business-admin");
 const { randomBytes, randomUUID, scrypt, timingSafeEqual, createHash, createHmac } = require("node:crypto");
-const { createRateLimiter } = require("./security");
+const { createRateLimiter, readRawBody } = require("./security");
 const { postingUrl } = require("./safe-links");
 const { effectiveYears } = require("./experience-options");
-const { postingKey, cleanJob, statuses: applicationStatuses } = require("./job-library");
-const { reviewedProfile } = require("./resume-tailor");
+const { postingKey, cleanJob, companySelection, statuses: applicationStatuses } = require("./job-library");
+const { reviewedProfile, resumeSourceKey } = require("./resume-tailor");
+const { resumePdf, resumeFilename } = require("./resume-export");
+const { updateUploadedPdf } = require("./uploaded-resume");
+const { catalogDemand } = require("./catalog-demand");
 const { promisify } = require("node:util");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -79,6 +82,13 @@ function createAccounts({ directory, sendJson, readJsonBody, cancelCustomerBilli
     name TEXT NOT NULL, profile TEXT NOT NULL, updated_at TEXT NOT NULL,
     PRIMARY KEY(customer_id, id)
   )`);
+  db.exec(`CREATE TABLE IF NOT EXISTS resume_files (
+    customer_id TEXT NOT NULL, version_id TEXT NOT NULL, name TEXT NOT NULL,
+    content BLOB NOT NULL, updated_at TEXT NOT NULL,
+    PRIMARY KEY(customer_id, version_id),
+    FOREIGN KEY(customer_id, version_id) REFERENCES resume_versions(customer_id, id) ON DELETE CASCADE
+  )`);
+  if(!db.prepare("PRAGMA table_info(resume_files)").all().some(column=>column.name==="content_key"))db.exec("ALTER TABLE resume_files ADD COLUMN content_key TEXT NOT NULL DEFAULT ''");
   if (!db.prepare("PRAGMA table_info(customers)").all().some(column => column.name === "resume_version_id")) {
     db.exec("ALTER TABLE customers ADD COLUMN resume_version_id TEXT NOT NULL DEFAULT 'default'");
   }
@@ -126,15 +136,19 @@ function createAccounts({ directory, sendJson, readJsonBody, cancelCustomerBilli
     const limits = { firstName: 100, lastName: 100, fullName: 200, mobile: 100, email: 254, profileRegion: 200,
       summary: 20000, skills: 10000, technologies: 10000, experienceSummary: 20000,
       country: 200, countryCode: 2, state: 200, stateCode: 10, cities: 10000, location: 2000, packageDetails: 200, jobTitles: 2000, roleCategories: 200, mustHaveKeywords: 2000,
-      preferredCompanies: 1000, totalExperience: 200, experienceOverrideYears: 2, experienceOverrideMonths: 2, jobView: 20, jobSort: 20, jobWorkMode: 20 };
+      preferredCompanies: 1000, totalExperience: 200, experienceOverrideYears: 2, experienceOverrideMonths: 2, jobView: 20, jobSort: 20, jobWorkMode: 20, jobCompany:500 };
     const result = {};
     for (const [key, limit] of Object.entries(limits)) {
       if (input[key] === undefined) continue;
       if (typeof input[key] !== "string" || input[key].length > limit) fail(400, `Invalid ${key} value.`);
       result[key] = input[key];
     }
+    if(input.jobCompanies !== undefined) {
+      if(!Array.isArray(input.jobCompanies) || input.jobCompanies.length>2000 || input.jobCompanies.some(name=>typeof name!=="string" || name.length>500))fail(400,"Invalid company filter selection.");
+      result.jobCompanies=companySelection(input.jobCompanies);
+    }
     try { effectiveYears(result); } catch (error) { fail(400, error.message); }
-    for (const [key, choices] of Object.entries({ jobView: ["results", "saved", "applied", "hidden"], jobSort: ["best", "experience", "newest", "technology"], jobWorkMode: ["all", "Remote", "Hybrid", "On-site"] })) {
+    for (const [key, choices] of Object.entries({ jobView: ["results", "saved", "applied", "hidden"], jobSort: ["best", "experience", "oldest", "newest", "technology"], jobWorkMode: ["all", "Remote", "Hybrid", "On-site"] })) {
       if (result[key] !== undefined && !choices.includes(result[key])) fail(400, "Invalid job view preference.");
     }
     for (const key of ["remoteOnly", "preferredCompaniesOnly"]) {
@@ -211,7 +225,17 @@ function createAccounts({ directory, sendJson, readJsonBody, cancelCustomerBilli
   function customerView(row) {
     const profile=JSON.parse(row.profile);
     const assignments=db.prepare("SELECT u.id,u.name FROM customer_assignments a JOIN users u ON u.id=a.employee_id WHERE a.customer_id=? AND u.disabled=0 ORDER BY u.name COLLATE NOCASE").all(row.id);
-    return { id: row.id, name: row.name, email: row.email, mobile:profile.mobile || "", region: row.region, revision: row.revision, resumeVersionId:row.resume_version_id, profile,assignments };
+    return { id: row.id, name: row.name, email: row.email, mobile:profile.mobile || "", region: row.region, revision: row.revision, resumeVersionId:row.resume_version_id, resumeSourceKey:resumeSourceKey(profile), uploadedResume:resumeFileMetadata(row.id,row.resume_version_id), profile,assignments };
+  }
+  function resumeFileMetadata(id,versionId) {
+    const file=db.prepare("SELECT name, length(content) AS size, content_key AS key FROM resume_files WHERE customer_id=? AND version_id=?").get(id,versionId);
+    if(!file)return null;
+    if(!file.key) {
+      const row=db.prepare("SELECT content FROM resume_files WHERE customer_id=? AND version_id=?").get(id,versionId);
+      file.key=createHash("sha256").update(row.content).digest("hex");
+      db.prepare("UPDATE resume_files SET content_key=? WHERE customer_id=? AND version_id=?").run(file.key,id,versionId);
+    }
+    return file;
   }
   function ensureResumeVersion(customer) {
     db.prepare("INSERT OR IGNORE INTO resume_versions VALUES (?, ?, 'Main resume', ?, ?)")
@@ -507,6 +531,67 @@ function createAccounts({ directory, sendJson, readJsonBody, cancelCustomerBilli
         }catch(error){db.exec("ROLLBACK");throw error;}
         sendJson(response,200,{ok:true,customer:customerView(customerForUser(user,customer.id))});return;
       }
+      const fileMatch = pathname.match(/^\/api\/customers\/([^/]+)\/resume-file\/([^/]+)$/);
+      if (fileMatch) {
+        const customer = customerForUser(user, fileMatch[1]);
+        ensureResumeVersion(customer);
+        const versionId = fileMatch[2];
+        if (!db.prepare("SELECT 1 FROM resume_versions WHERE customer_id = ? AND id = ?").get(customer.id, versionId)) fail(404, "Resume version not found.");
+        if (request.method === "GET") {
+          const file = db.prepare("SELECT name, content, updated_at FROM resume_files WHERE customer_id = ? AND version_id = ?").get(customer.id, versionId);
+          sendJson(response, 200, {ok:true, file:file ? {name:file.name, data:Buffer.from(file.content).toString("base64"), updatedAt:file.updated_at} : null});
+          return;
+        }
+        if (request.method !== "PUT") fail(405, "Method not allowed.");
+        if (request.headers["content-type"] !== "application/octet-stream") fail(415, "Send the resume as a file.");
+        let name;
+        try { name = decodeURIComponent(request.headers["x-resume-name"] || ""); } catch { fail(400, "Invalid resume filename."); }
+        if (!name || name.length > 255 || /[\x00-\x1f\x7f/\\]/.test(name) || !/\.(txt|md|pdf|doc|docx|odt|rtf|html|htm)$/i.test(name)) fail(400, "Choose a PDF, Word, or text document.");
+        const content = await readRawBody(request, 10 * 1024 * 1024);
+        if (!content.length) fail(400, "The resume file is empty.");
+        const current = customerForUser(requireUser(request), customer.id);
+        if (current.resume_version_id !== versionId) fail(409, "Selected resume changed. Upload the file again in the selected version.");
+        db.prepare("INSERT INTO resume_files (customer_id,version_id,name,content,updated_at,content_key) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(customer_id, version_id) DO UPDATE SET name = excluded.name, content = excluded.content, updated_at = excluded.updated_at, content_key=excluded.content_key")
+          .run(customer.id, versionId, name, content, new Date().toISOString(),createHash("sha256").update(content).digest("hex"));
+        businessAdmin.work(user, customer.id, "profile_updated");
+        sendJson(response, 200, {ok:true,uploadedResume:resumeFileMetadata(customer.id,versionId)});
+        return;
+      }
+      const exportMatch = pathname.match(/^\/api\/customers\/([^/]+)\/resume-versions\/([^/]+)\/(pdf|draft-pdf)$/);
+      if (exportMatch) {
+        const customer=customerForUser(user,exportMatch[1]);
+        const isDraft=exportMatch[3]==="draft-pdf";
+        if(request.method!==(isDraft ? "POST" : "GET"))fail(405,"Method not allowed.");
+        ensureResumeVersion(customer);
+        const version=db.prepare("SELECT name, profile FROM resume_versions WHERE customer_id=? AND id=?").get(customer.id,exportMatch[2]);
+        if(!version)fail(404,"Resume version not found.");
+        if(!allowAuth(`resume-export:${user.id}`,60,600000))fail(429,"Too many resume downloads. Please try again shortly.");
+        let profile=JSON.parse(version.profile), name=version.name, sourceKey, sourceProfile;
+        const fileMeta=resumeFileMetadata(customer.id,exportMatch[2]);
+        const sourceFile=db.prepare("SELECT content FROM resume_files WHERE customer_id=? AND version_id=?").get(customer.id,exportMatch[2]);
+        const useUploadedPdf=/\.pdf$/i.test(fileMeta?.name || "");
+        const checkSource=current=>{
+          if(current.resume_version_id!==exportMatch[2] || resumeSourceKey(JSON.parse(current.profile))!==sourceKey || (resumeFileMetadata(customer.id,exportMatch[2])?.key || "")!==(fileMeta?.key || ""))fail(409,"The resume changed. Close this draft and generate a new one.");
+        };
+        if(isDraft) {
+          const body=await readJsonBody(request);
+          sourceKey=body.expectedResumeSourceKey;
+          if(typeof sourceKey!=="string" || !/^[a-f0-9]{64}$/.test(sourceKey))fail(400,"A valid source resume is required.");
+          const current=customerForUser(requireUser(request),customer.id);
+          checkSource(current);
+          if(useUploadedPdf && body.expectedResumeFileKey!==fileMeta.key)fail(409,"The uploaded resume changed. Close this draft and generate a new one.");
+          sourceProfile=JSON.parse(current.profile);
+          profile=cleanProfile(reviewedProfile(sourceProfile,body.tailoring));
+          name=versionName(body.name || "Tailored resume");
+        }
+        const bytes=useUploadedPdf ? (isDraft ? await updateUploadedPdf(Buffer.from(sourceFile.content),sourceProfile,profile) : Buffer.from(sourceFile.content)) : await resumePdf(profile,name);
+        const current=customerForUser(requireUser(request),customer.id);
+        if(isDraft)checkSource(current);
+        response.writeHead(200,{"Content-Type":"application/pdf","Content-Length":bytes.length,"Cache-Control":"private, no-store","X-Resume-Source":useUploadedPdf ? "uploaded-pdf" : "profile",
+          "Content-Disposition":`attachment; filename="resume.pdf"; filename*=UTF-8''${encodeURIComponent(resumeFilename(profile,name)).replace(/[!'()*]/g,char=>`%${char.charCodeAt(0).toString(16).toUpperCase()}`)}`});
+        response.end(bytes);
+        return;
+      }
       const versionMatch = pathname.match(/^\/api\/customers\/([^/]+)\/resume-versions(?:\/([^/]+))?$/);
       if (versionMatch) {
         const customer = customerForUser(user, versionMatch[1]);
@@ -516,7 +601,7 @@ function createAccounts({ directory, sendJson, readJsonBody, cancelCustomerBilli
         }
         if ((!versionMatch[2] && request.method === "POST") || (versionMatch[2] && request.method === "PUT")) {
           const body = await readJsonBody(request);
-          const current = customerForUser(user, customer.id);
+          let current = customerForUser(requireUser(request), customer.id);
           if (body.expectedRevision !== current.revision) fail(409, "Profile changed. Reload before changing resume versions.");
           let version;
           let name;
@@ -532,12 +617,27 @@ function createAccounts({ directory, sendJson, readJsonBody, cancelCustomerBilli
             if (resumeVersions(customer).length >= 10) fail(400, "You can save up to 10 resume versions per customer.");
           }
           if (name && db.prepare("SELECT id FROM resume_versions WHERE customer_id = ? AND lower(name) = lower(?) AND id != ?").get(customer.id, name, version?.id || "")) fail(409, "A resume with this name already exists.");
+          let tailoredProfile,tailoredPdf;
+          if(body.tailoring!==undefined) {
+            const source=JSON.parse(current.profile),fileMeta=resumeFileMetadata(customer.id,current.resume_version_id);
+            tailoredProfile=cleanProfile(reviewedProfile(source,body.tailoring));
+            if(/\.pdf$/i.test(fileMeta?.name || "")) {
+              if(body.expectedResumeFileKey!==fileMeta.key)fail(409,"The uploaded resume changed. Close this draft and generate a new one.");
+              const file=db.prepare("SELECT content FROM resume_files WHERE customer_id=? AND version_id=?").get(customer.id,current.resume_version_id);
+              tailoredPdf=await updateUploadedPdf(Buffer.from(file.content),source,tailoredProfile);
+              const latest=customerForUser(requireUser(request),customer.id);
+              if(latest.revision!==current.revision || latest.resume_version_id!==current.resume_version_id || resumeFileMetadata(customer.id,current.resume_version_id)?.key!==fileMeta.key)fail(409,"The resume changed. Close this draft and generate a new one.");
+              current=latest;
+            }
+          }
           db.exec("BEGIN");
           try {
             const now = new Date().toISOString();
             if (!version) {
-              version = {id:randomUUID(), profile:body.tailoring === undefined ? current.profile : JSON.stringify(cleanProfile(reviewedProfile(JSON.parse(current.profile), body.tailoring)))};
+              version = {id:randomUUID(), profile:body.tailoring === undefined ? current.profile : JSON.stringify(tailoredProfile)};
               db.prepare("INSERT INTO resume_versions VALUES (?, ?, ?, ?, ?)").run(customer.id, version.id, name, version.profile, now);
+              if(tailoredPdf)db.prepare("INSERT INTO resume_files (customer_id,version_id,name,content,updated_at,content_key) VALUES (?,?,?,?,?,?)")
+                .run(customer.id,version.id,resumeFilename(tailoredProfile,name),tailoredPdf,now,createHash("sha256").update(tailoredPdf).digest("hex"));
             } else if (name) db.prepare("UPDATE resume_versions SET name = ?, updated_at = ? WHERE customer_id = ? AND id = ?").run(name, now, customer.id, version.id);
             if (!versionMatch[2] || body.activate === true) {
               const profile = JSON.parse(version.profile);
@@ -617,9 +717,17 @@ function createAccounts({ directory, sendJson, readJsonBody, cancelCustomerBilli
     }
   }
   return { route, currentUser, checkOrigin, checkCsrf, ownerStatistics:request=>ownerStatistics(db,currentUser(request)),
+    catalogDemand: () => catalogDemand(db),
     businessSearch(request,filters,fetchPage) {return businessAdmin.search(requireUser(request),filters,fetchPage);},
+    businessSearchBatch(request,operation) {return businessAdmin.searchBatch(requireUser(request),operation);},
     recordBusinessWork(request,id,kind) {const user=requireUser(request);customerForUser(user,id);businessAdmin.work(user,id,kind);},
     getCustomer: (request, id) => customerView(customerForUser(requireUser(request), id)),
+    getUploadedPdf(request,id,versionId) {
+      const customer=customerForUser(requireUser(request),id);
+      if(customer.resume_version_id!==versionId)fail(409,"Selected resume changed. Generate a new draft.");
+      const file=db.prepare("SELECT name,content FROM resume_files WHERE customer_id=? AND version_id=?").get(id,versionId);
+      return /\.pdf$/i.test(file?.name || "") ? Buffer.from(file.content) : null;
+    },
     getJobSearch(request, id) {
       customerForUser(requireUser(request), id);
       const row = db.prepare("SELECT snapshot FROM customer_job_searches WHERE customer_id = ?").get(id);

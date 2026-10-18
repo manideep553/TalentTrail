@@ -1,6 +1,62 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { collectJobs } = require("./job-search");
+const { collectJobs, collectMatchingJobs } = require("./job-search");
+const { searchTechnologyBatch, technologySearchPlans } = require("./jobspipe");
+const { resolveGeography } = require("./locations");
+
+test("company batches collect fifty new eligible postings, not fifty duplicates or rejected matches",async()=>{
+  const initial=Array.from({length:25},(_,i)=>({providerId:String(i),company:"Microsoft",years:3,url:`https://example.test/jobs/${i}`}));
+  let calls=0;
+  const result=await collectMatchingJobs({initial,pending:[{cursor:"0"}],target:50,batchSize:50,maxRounds:40,
+    normalize:job=>job,accept:job=>job.company==="Microsoft",eligible:job=>job.years===3,
+    fetchPage:async(pending,limit)=>{
+      assert.equal(limit,50);calls++;
+      const offset=Number(pending[0].cursor),jobs=Array.from({length:50},(_,i)=>({providerId:String(offset+i),url:`https://example.test/jobs/${offset+i}`,company:offset+i===30 ? "Unrelated" : "Microsoft",years:offset+i===31 ? 8 : 3}));
+      return {jobs,pending:offset<100 ? [{cursor:String(offset+50)}] : []};
+    }});
+  assert.equal(calls,2);assert.ok(result.jobs.filter(job=>job.years===3).length-initial.length>=50);
+  assert.ok(result.jobs.every(job=>job.company==="Microsoft"));
+  assert.equal(new Set(result.jobs.map(job=>job.url)).size,result.jobs.length);
+});
+
+test("400 eligible jobs are collected across plan-capped technology streams before pagination", async () => {
+  const plans=technologySearchPlans({title:"Engineer",technologies:["React"]},resolveGeography({countryCode:"IN"}));
+  let calls=0;
+  const result=await collectMatchingJobs({pending:plans.map((_,planIndex)=>({planIndex,cursor:""})),
+    normalize:({job,group})=>({...job,url:`https://example.test/jobs/${job.id}`,technologyGroup:group}),eligible:job=>job.years===3,
+    fetchPage:(pending,limit)=>searchTechnologyBatch("fixture",plans,{pending,limit},async(_url,options)=>{
+      calls++;
+      const filters=JSON.parse(options.body), offset=Number(filters.cursor || 0), matched=Boolean(filters.description_or);
+      return Response.json({data:Array.from({length:25},(_,i)=>({id:`${matched}-${offset+i}`,years:offset<100 ? 7 : 3,technologies:matched?[{name:"React"}]:[]})),metadata:{next_cursor:String(offset+25)}});
+    })});
+  assert.equal(result.jobs.filter(job=>job.years===3).length,400);
+  assert.equal(calls,24);
+  assert.equal(result.jobs.filter(job=>job.technologyGroup==="matched").length,300);
+  assert.equal(new Set(result.jobs.map(job=>job.url)).size,600);
+  assert.deepEqual(result.pending,[{planIndex:0,cursor:"300"},{planIndex:1,cursor:"300"}]);
+});
+
+test("large batches deduplicate canonical URLs and provider IDs, including previous results", async () => {
+  const first={providerId:"one",url:"https://example.test/jobs/one"};
+  let calls=0;
+  const result=await collectMatchingJobs({initial:[first],pending:[{planIndex:0,cursor:""}],eligible:()=>true,normalize:row=>row,
+    fetchPage:async()=>{calls++;return {jobs:[{...first,providerId:"other",url:first.url+"?utm_source=test"},{...first,url:"https://another.test/jobs/one"},
+      ...Array.from({length:400},(_,i)=>({providerId:String(i+2),url:`https://example.test/jobs/${i+2}`}))],pending:[]};}});
+  assert.equal(result.jobs.length,401);assert.equal(calls,1);assert.equal(result.pending.length,0);
+});
+
+test("exhausted, stalled and failed providers preserve partial jobs without looping", async () => {
+  const job={url:"https://example.test/jobs/one"};
+  const options={pending:[{planIndex:0,cursor:"next"}],eligible:()=>true,normalize:row=>row};
+  const exhausted=await collectMatchingJobs({...options,fetchPage:async()=>({jobs:[job],pending:[]})});
+  assert.equal(exhausted.jobs.length,1);assert.equal(exhausted.pending.length,0);
+  const stalled=await collectMatchingJobs({...options,fetchPage:async()=>({jobs:[job],pending:options.pending})});
+  assert.match(stalled.warning,/did not advance/);
+  const failed=await collectMatchingJobs({...options,initial:[job],fetchPage:async()=>{throw new Error("Provider rate limit");}});
+  assert.equal(failed.jobs.length,1);assert.match(failed.warning,/rate limit/);assert.deepEqual(failed.pending,options.pending);
+  const timedOut=await collectMatchingJobs({...options,initial:[job],deadline:0,fetchPage:()=>{throw new Error("Should not fetch");}});
+  assert.match(timedOut.warning,/time limit/);assert.deepEqual(timedOut.pending,options.pending);
+});
 
 test("broad searches read multiple pages and continue without restarting at page one", async () => {
   const calls = [];

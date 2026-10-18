@@ -3,7 +3,10 @@
     "node": ">=24"
   },
   "scripts": {
-    "test": "node --test accounts.test.js business-admin.test.js business-admin.integration.test.js company-preferences.test.js security.test.js locations.test.js job-search.test.js role-options.test.js job-fit.test.js job-description.test.js jobspipe.test.js jobspipe.integration.test.js fit-meter.test.js experience-options.test.js assessment-cache.test.js launch.test.js job-pagination.test.js job-library.test.js hosting.test.js hosting.integration.test.js billing.test.js billing.integration.test.js owner-stats.test.js resume-tailor.test.js resume-tailor.integration.test.js",
+    "test": "node --require ./test-fixtures/test-env.cjs --test accounts.test.js profile-names.test.js search-sync.test.js business-admin.test.js business-admin.integration.test.js company-preferences.test.js security.test.js locations.test.js job-search.test.js role-options.test.js job-fit.test.js job-description.test.js jobspipe.test.js jobspipe.integration.test.js fit-meter.test.js experience-options.test.js assessment-cache.test.js launch.test.js job-pagination.test.js job-library.test.js hosting.test.js hosting.integration.test.js billing.test.js billing.integration.test.js owner-stats.test.js resume-tailor.test.js resume-tailor.integration.test.js job-catalog.test.js catalog.integration.test.js applications-page.test.js job-salary.test.js resume-export.test.js resume-viewer.test.js uploaded-resume.test.js resume-technologies.test.js",
+    "catalog:migrate": "node catalog-cli.js migrate",
+    "catalog:status": "node catalog-cli.js status",
+    "catalog:sync": "node catalog-cli.js sync",
     "backup": "node backups.js",
     "owner:accounts": "node owner-accounts.js",
     "start": "node server.js",
@@ -18,6 +21,11 @@
     "country-state-city": "3.2.1",
     "csv-parse": "^7.0.3",
     "exceljs": "^4.4.0",
+    "pdfkit": "0.20.2",
+    "pg": "^8.23.1",
     "unzipper": "^0.12.3"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.5.10"
   }
 }

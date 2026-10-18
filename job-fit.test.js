@@ -10,6 +10,29 @@ test("inference reserves smaller contexts for short prompts without squeezing lo
   assert.equal(generationOptions("test").num_predict, 1600);
 });
 
+test("low-memory inference limits context without silently cutting input and unloads on request", () => {
+  const previous = {context:process.env.OLLAMA_MAX_CONTEXT, keepAlive:process.env.OLLAMA_KEEP_ALIVE};
+  const {keepAlive} = require("./ollama-client");
+  try {
+    process.env.OLLAMA_MAX_CONTEXT = "8192";
+    process.env.OLLAMA_KEEP_ALIVE = "0";
+    assert.equal(keepAlive(), 0);
+    const options = generationOptions("short resume",2400);
+    assert.equal(options.num_ctx,4096);
+    assert.equal(options.num_predict,2400);
+    assert.equal(options.num_batch,128);
+    assert.equal(generationOptions("a".repeat(12000)).num_ctx,8192);
+    assert.throws(()=>generationOptions("a".repeat(24000)), {status:422});
+    assert.throws(()=>generationOptions("a".repeat(11000),2400), {status:422});
+    process.env.OLLAMA_KEEP_ALIVE = "2m";
+    assert.equal(keepAlive(),"2m");
+  } finally {
+    for (const [key,value] of [["OLLAMA_MAX_CONTEXT",previous.context],["OLLAMA_KEEP_ALIVE",previous.keepAlive]]) {
+      if(value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  }
+});
+
 test("experience counts overlapping roles once and rejects invalid dates", () => {
   assert.equal(experienceYears([{ startDate: "2020-01", endDate: "2022-01" }, { startDate: "2021-01", endDate: "2023-01" }]), 3);
   assert.equal(experienceYears([{ startDate: "2020-13" }]), null);

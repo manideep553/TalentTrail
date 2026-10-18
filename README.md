@@ -5,6 +5,20 @@ backup/restore instructions are in [DEPLOYMENT.md](./DEPLOYMENT.md).
 Customer Razorpay plans, required keys, webhooks, and daily quota rules are in
 [BILLING.md](./BILLING.md). Business billing remains unchanged.
 
+Shared PostgreSQL job collection, the global 500-credit daily budget, resumable
+updates, catalog-only searches and optional closure monitors are documented in
+[JOB_CATALOG.md](./JOB_CATALOG.md). With JOB_CATALOG_DATABASE_URL configured,
+searches use the catalog instead of making paid JobsPipe requests per customer.
+The provider-pagination details below describe the optional legacy live mode;
+catalog mode pages through PostgreSQL and preserves the same matching controls.
+
+Job cards show advertised salary directly after the posted date. Source salary
+text retains its pay period; an explicit structured annual range is used only
+when the original text is absent and its currency is known. Estimated benchmark
+salaries and missing pay show nothing. Salary is retained in new/refreshed catalog
+postings and saved jobs; older catalog rows gain this metadata through regular
+reconciliation rather than an extra paid bulk refetch.
+
 ## Run locally
 
 Requires Node.js 24 or newer. From this folder, run:
@@ -20,23 +34,104 @@ The HTTP listener defaults to `0.0.0.0`; set `HOST=127.0.0.1` for loopback-only
 development. Host-header validation still accepts only local URLs unless a
 PUBLIC_ORIGIN is configured. Backups run at startup and daily by default.
 
-Set `OLLAMA_MODEL=qwen3:4b-instruct` in the server `.env` to use Qwen for both
+Install the selected model with `ollama pull qwen3.5:4b` if it is not already
+listed by `ollama list`. Set `OLLAMA_MODEL=qwen3.5:4b` in the server `.env` to use Qwen for both
 resume extraction and job-fit review. `OLLAMA_BASE_URL` must point to the running
 Ollama instance (normally `http://127.0.0.1:11434`). Model requests disable thinking
 for concise structured output. A second port is not needed to switch models.
+Restart the app after changing its model configuration. Existing AI cache keys
+include the configured model, so assessments from another model are not reused.
+Changing models does not add image input to the current text-extraction pipeline.
+
+For less RAM use on a laptop, use the same smaller model for every task, for
+example `OLLAMA_MODEL=qwen3.5:4b` and
+`OLLAMA_RESUME_MODEL=qwen3.5:4b`. Set `OLLAMA_KEEP_ALIVE=0` to unload
+after each response and `OLLAMA_MAX_CONTEXT=8192` to limit context memory.
+This trades repeated model-loading time and maximum input length for less RAM.
+Qwen3.5 4B can use more memory than the previous Qwen3 4B package; download size
+is not total runtime memory, and a model change does not guarantee faster responses.
+Oversized inputs receive an error rather than being silently cut off. Keep
+`AI_CONCURRENCY=1`. Requests use a smaller inference batch of 128. When the app
+starts its own Ollama server, it defaults to one loaded model and one parallel
+generation; these startup defaults do not reconfigure an already running Ollama.
+The default idle residency is now one minute, configurable with
+`OLLAMA_KEEP_ALIVE`; the default maximum context remains 32768.
+
+## Uploaded resumes
+
+Uploaded PDF, Word, and text documents (up to 10 MB) are saved in the account
+database with the selected customer's resume version. Wait for **Resume saved**
+before refreshing. The filename, autofill action, and original-file download
+return when the profile opens again. Uploading another file replaces the file
+for that version. Other versions and customers keep their own uploads.
+Database backups include these files. Files uploaded before this feature need
+to be uploaded once more because the browser previously held them only in memory.
 
 ## Role-specific resume drafts
 
-Use the file-and-pen **Tailor resume** action on a job posting. The backend reads
-the selected customer's saved resume and the posting description, then asks local
-Ollama for summary and experience wording and a relevant ordering of existing
-skills. Review/edit the suggestions, deselect unwanted changes, and choose
-**Save new version**. The original version is preserved. The saved draft becomes
-the selected resume and can be copied, downloaded as HTML, or printed to PDF.
+Use the file-and-pen **Tailor resume** action on a job posting. First review its
+technologies against the selected resume. The review distinguishes listed
+technologies, demonstrated work examples, and missing or unconfirmed items.
+Technologies already demonstrated in work history can be included using their
+existing evidence. For other additions, confirm actual usage, choose the specific
+work entry (or **Skills only** for use outside employment), and describe the task
+you performed. Unselected gaps are not added.
+
+Choose **Generate draft**. The backend validates the confirmations and asks local
+Ollama to incorporate relevant examples into the selected role's bullets, update
+the technology list, improve the summary and prioritize skills. An existing skill
+alone never authorizes inventing employment experience. Work examples cannot be
+silently moved to another employer; skills-only confirmations cannot become work
+history. Use **Review technologies** to change the placement plan and regenerate.
+Review/edit the suggestions and deselect unwanted wording changes. The draft
+dialog offers **View resume** and **Download PDF** before saving; both use the
+current edits and checked suggestions without creating a version or rerunning AI.
+Choose **Save new version** to keep the draft. The original version is preserved. The saved draft becomes
+the selected resume and opens in a dedicated viewer with **Download PDF**.
+The view and download icons beside the resume-version selector reopen or export
+the selected version later, including after refresh, for customers and authorized
+business employees. If the version has an uploaded PDF, viewing and exporting
+use that PDF, not the generated profile template. Tailoring replaces only matched
+summary, skills and experience text objects in a copy of the PDF. Other sections,
+page graphics, links and employment facts remain in the original document.
+Saving a tailored version stores its edited PDF separately, so the original
+upload is unchanged and future downloads retain the edited document.
+For PDFs with a single clearly labeled Summary/Profile section and a following
+section heading, tailoring reads the summary directly from the document rather
+than relying on a paraphrased profile field. Matching reconstructs text by its
+page position, including PDFs exported as separate letter objects, and preserves
+the effective font size of scaled text. The review shows that original PDF wording.
+Duplicate sections or unclear boundaries are not guessed.
+
+PDF updates require uniquely identifiable text, no overlapping edits and enough
+space for the replacement. Rewritten sections use embedded Noto Sans and can be
+slightly smaller (never below 9 pt unless the original was already smaller).
+Scanned, signed, encrypted, ambiguous or unsupported PDFs are rejected with an
+explanation instead of silently switching templates. Review the actual PDF in
+the dialog; shorten or uncheck a suggestion that does not fit. Experience bullet
+counts must stay unchanged. PDF editing uses one bounded local worker, with a
+30-second timeout and a 20-page limit. No AI or job-provider call is needed for
+previewing, downloading or saving a reviewed draft.
+
+Install the PDF worker dependency when setting up another machine or host:
+
+```sh
+python3 -m venv .venv
+.venv/bin/python3 -m pip install -r requirements-pdf.txt
+```
+
+Set `RESUME_PDF_PYTHON` to that environment's Python executable if it is not
+`<project>/.venv/bin/python3`. It defaults to `python3` when no environment exists.
+The PDFium-backed editor is provided by [pypdfium2](https://pypdfium2.readthedocs.io/en/stable/).
+Without an uploaded PDF, the existing profile-based PDF export remains available
+with automatic page breaks. Resume
+previews appear only in the dialog, not below the job results.
 
 Titles, employers, employment dates and contact details are not changed by this
-flow. Added skills are rejected; unsupported source quotes and numeric claims are
-omitted. These checks do not establish semantic accuracy: a person must still
+flow. New technologies require confirmed usage; unrelated new skills are rejected.
+Unsupported source quotes, technology placements and numeric claims are omitted.
+Confirmed examples are self-reported facts, not independently verified work.
+These checks do not establish semantic accuracy: a person must still
 review the wording. Draft generation does not submit an application or upload a
 resume to an employer. A posting description and existing summary or work details
 are required. Oversized inputs are rejected rather than silently truncated.
@@ -50,6 +145,11 @@ the resume or posting invalidates reuse; stale drafts cannot overwrite newer
 profiles. The cache is not persisted across server restarts. Configured models
 skip the extra model-discovery request during matching and tailoring. Fresh
 generation still takes time; cache hits do not require model inference.
+Draft checks track the selected version and the actual summary, skills,
+technologies and work history. An identical autosave or job-board filter update
+does not invalidate a pending draft. Genuine resume edits or version switches
+still block outdated suggestions; saving a reviewed version retains the normal
+profile revision check.
 
 ### Llama 3.1 8B: Built with Llama
 
@@ -75,6 +175,13 @@ Customer and business-managed workspaces share Save/Hide, Applied jobs, work-mod
 filters, sorting, and editable application stages. Each workspace shows its own
 progress totals and recent applications; customer accounts cannot access other
 customers' data.
+
+Applications opens a separate customer-scoped page at `/#applications`, with
+posting search, status/date filters and editable stages. The workspace's Opened
+and Applied totals link to that page; Saved jobs stays in the job board. Browser
+Back and refresh preserve page navigation, and Back to workspace returns to the
+previous workspace section. The page is available in personal and business-managed
+customer workspaces.
 
 The Profile section includes a Resume version selector, a copy button to create
 a named version, and a rename button. Up to 10 versions can be saved per customer.
@@ -154,23 +261,33 @@ Company-only results verify the actual employer, including regional/legal
 name variants and supported abbreviations. Each preferred company shows its
 matching posting count or search failure. General opportunities remain available.
 
-Job search retrieves up to 200 raw postings per action using grouped filters.
-It follows provider cursors when the plan caps pages below 200, with at most eight
-requests per batch. Exhausted cursors, partial upstream failures, and filters can
-leave fewer matches. Larger batches can spend more search/enrichment credits.
-Partial batches retain their continuation so the next fetch resumes safely.
-With technology preferences, search has two sequential stages. First it sends
-`description_or` for any entered technology and its aliases. After that cursor is
-exhausted, Next starts a role/company/location search with `description_not` to
-avoid repeating technology matches. The second stage only appends postings with
+Job search targets at least 400 eligible postings per action using grouped filters.
+It follows provider cursors in rounds of up to 400 raw postings, including when the
+provider plan caps individual pages at 25 or 100. Collection stops at 400 new
+eligible jobs, provider exhaustion, a partial failure, 10 rounds, a 60-second time
+budget, or 2,000 stored raw jobs. Each round makes at most eight provider requests.
+Consequently narrow searches or limited provider coverage may return fewer than
+400; no postings are fabricated and no matching rules are relaxed. Larger batches
+can spend more search/enrichment credits. Partial batches retain their continuation.
+With technology preferences, every batch fetches two streams together. One sends
+`description_or` for any entered technology and its aliases; the other uses the
+same role/company/location scope with `description_not`. The shared 400-posting
+budget and eight-request cap are divided between streams. Each stream keeps its
+own continuation cursor. Both are combined before experience filtering, ranking,
+and pagination. The second stream only appends postings with
 an explicit empty enriched `technologies` list and no `technology_slugs` evidence.
 Known nonmatching technologies are excluded, and missing technology data is not
 classified as empty. Empty detection can mean extraction is incomplete, not proof
-that a posting mentions no technologies. Both stages retain the strict YOE filter.
-Duplicates are removed across both stages. New searches default to Best profile
-match: 75% posting technology coverage and 25% experience proximity initially,
-refined with verified AI technology and experience checks as reviews complete.
-This ranking is not a hiring probability. Other sort modes remain available.
+that a posting mentions no technologies. Both streams retain the strict YOE filter.
+Duplicates are removed by posting identity and canonical URL across both streams.
+The entire multi-round action uses one customer/employee search allowance. Raw
+pages are cached independently of customer experience and resume, so another
+customer can reuse them while receiving their own matching and assessments.
+New searches default to newest posting date first, then the highest count of
+shared technologies. Technology coverage, matching percentage, required experience
+and company preference break remaining ties. Unknown/future posting dates sort
+last. The provider is explicitly asked for newest-first results. Other sort modes
+remain available.
 Without technology preferences, one broad enriched search is used.
 Up to 32 distinct technologies are accepted, with 100 characters per technology.
 `include_technologies: true` enables billed enrichment: one extra credit per
@@ -180,28 +297,51 @@ still apply. There is no background provider prefetch. Run a new search to use
 this workflow; older saved searches retain their original query plans.
 Numbered pagination displays 20 jobs per page with Previous/Next controls and
 ellipses for large page sets. Loaded pages switch locally without provider calls.
-Next fetches another batch of up to 200 raw postings only when moving past the loaded pages; scrolling
+The left sidebar contains view, work-mode and sorting controls, plus a searchable
+company list with posting counts. Selecting one company filters all loaded pages
+locally by the employer name, not by words in the posting. All companies clears
+the selection. The filter combines with saved/applied views and work mode, persists
+per customer/resume version, and resets for a new Find jobs search. Company-list
+search only narrows the choices; it never fetches postings. On narrow screens the
+sidebar becomes a filter band above the results.
+Next targets another 400 eligible postings only when moving past the loaded pages; scrolling
 does not trigger requests. The final page count is unknown while a cursor remains,
 so trailing ellipses indicate more pages rather than inventing a last page number.
-Existing cards retain their expansion state and duplicate postings are removed. Searches can show up to 500
-postings and expire after 30 minutes; provider coverage, filters, and rate limits
+Existing cards retain their expansion state and duplicate postings are removed. Searches retain up to 2,000
+raw postings and expire after 30 minutes; provider coverage, filters, and rate limits
 can reduce the number of matching results.
 
 Country, state/province, and city selectors use a bundled location dataset.
+Role filters accept short job titles, not resume responsibilities or section
+paragraphs. Both AI/fallback extraction and search validate titles. A request with
+no valid role is rejected before spending provider credits; select a role category
+or enter a concise job title. Custom titles and titles from work history use the
+same validation, without rewriting actual posting titles.
 Selecting a country alone searches all its states and cities. State selection
 narrows the search; up to ten cities are combined in a single city OR filter.
 Changing country or state clears dependent selections. Job results are limited
 to the postings returned by the job provider, not a census of every vacancy.
 
 Profile, experience, search, and company-priority changes autosave to the server.
+Find jobs waits for pending saves and constructs its request from the confirmed
+saved profile, including edits made while a save was in flight. A profile-revision
+check rejects stale new-search requests rather than mixing old filters with a
+newer server profile. Contact edits do not trigger paid searches automatically;
+Find jobs starts a new search and pagination keeps the original search snapshot.
+Browser and backend share one experience-date calculation, including overlap
+handling, so displayed YOE and request/server YOE stay consistent.
 Search includes optional Years and Months experience overrides, saved separately
 from dated work history. Leave both blank to use calculated experience; months
 must be 0-11. Search and AI checks use the same effective experience value.
-Jobs are grouped by stated minimum YOE: [user YOE - 1, user YOE) first, then
-[user YOE, user YOE + 1). Upper bounds are strictly excluded. Best profile match
-ranks within each group, keeping the lower-experience group first. Both groups
-use the same provider results without duplicate fetches. Requirements without a stated YOE are
-excluded, and low result counts never relax the filter. For a 3-5 YOE posting,
+Jobs match when the stated minimum YOE is between user YOE - 1 and user YOE + 1,
+including both endpoints, with the lower bound clamped at zero. For 4 YOE this
+includes requirements from 3 through 5 years. Newest postings rank first across
+both experience groups, followed by shared technologies. Both groups
+use the same provider results without duplicate fetches. Jobs without a stated YOE
+are included in a separate unspecified-experience group, without experience-score
+credit. Known requirements outside the YOE window remain excluded. Saved searches
+reapply this rule to their existing raw postings on refresh without a provider call.
+For a 3-5 YOE posting,
 the minimum used for filtering is 3. Run a new search to apply changed criteria.
 A tab-local draft protects changes during an immediate refresh and is removed
 after successful saving or sign-out. The selected business customer also restores
@@ -280,31 +420,27 @@ With automatic model selection, the model namespace is `auto`; explicitly set
 
 After Find jobs, visible postings are assessed sequentially by local Ollama. The saved customer profile is captured at search time; run Find jobs again after changing it. Contact fields are excluded from the model input. No external AI or API key is used for assessment.
 
-The review separates years of experience, technologies, selected role, and mandatory requirements. Overlapping employment dates count once. Role comparison uses all selected categories and custom job titles against the posting title and responsibilities; matching any one selected role is sufficient. Past roles alone cannot establish that the posting matches current role preferences. A verified experience shortfall, role mismatch, or mandatory gap prevents a Potential match verdict internally. Missing or unsupported evidence remains unknown; there are no synthetic match percentages. AI judgments are advisory, not a guarantee of eligibility.
+The review separates years of experience, technologies, selected role, and mandatory requirements. Overlapping employment dates count once. Role comparison uses all selected categories and custom job titles against the posting title and responsibilities; matching any one selected role is sufficient. Past roles alone cannot establish that the posting matches current role preferences. A verified experience shortfall, role mismatch, or mandatory gap prevents a Potential match verdict internally. Missing or unsupported evidence remains unknown. AI judgments are advisory, not a guarantee of eligibility.
 
-Each job displays two labeled health bars in one row: YOE and technologies.
-Role and requirements are excluded from the displayed health and ranking.
-Green means matched; white means not matched or not yet confirmed.
-The technologies bar fills proportionally: three of five required technologies
-demonstrated in the profile means 60% green. Optional technologies are excluded
-by the AI extraction prompt. Evidence is checked against the posting and profile;
-repeated names are counted once. Other checks remain binary green/white bars.
-YOE is green when calculated work experience is greater than or equal to the
-posting's required minimum (the lower bound for a range such as 3-5 years).
-Exceeding the range does not penalize YOE. Role and technology suitability remain
-separate checks; missing numeric requirements or undated work history stay unknown.
-No detailed gap labels or verdict badges are displayed. The count shows aligned checks out of two;
-it is not a calibrated suitability score or a probability of being hired.
-All four checks use a single AI assessment, not separate inference or provider calls.
-Loaded jobs are ordered by minimum required YOE across all groups, lowest first.
-Equal-YOE jobs prefer technology matches, then the sum of their two health-bar values, highest
-first, including partial technology coverage. Completed reviews update the order without
-rebuilding cards or closing expanded descriptions. Company preference breaks ties;
-otherwise the original order is retained. Restored results and additional pages use
-the same ranking. Ranking only considers loaded jobs, not unseen provider pages.
+Each job shows two green/white progress bars side by side: Technology and Profile fit.
+Technology shows the fraction of distinct listed technologies matched by the profile,
+refined by validated AI technology checks when available. Profile fit equally weights
+numeric experience, AI-reviewed role alignment and mandatory requirements. Unknown
+or missing checks earn no credit, so a missing requirement cannot inflate the bar.
+Posting age contributes to neither bar. Newest-first ordering and technology-match
+priority are unchanged; the mean of both components breaks remaining score ties.
+Experience gets full credit at or above the posting's stated minimum; a shortfall
+of up to one year reduces that component linearly to zero. Technology coverage
+is independent of experience. Missing technologies earn no technology credit.
+The percentages describe matching evidence, not hiring probabilities. Scores appear
+immediately and still work when AI is unavailable. Reviews can update scores
+without rebuilding cards or closing descriptions. Earliest posted, Newest posted,
+Experience and Technology sort options can override the default ranking.
+Restored results and additional pages use the same scoring. Ranking only considers
+loaded jobs, not unseen provider pages.
 Saved assessments without individual technology checks are upgraded when their cards become visible.
 
-If Ollama is unavailable, search and Apply continue working. Use Assess fit to retry. The server selects an installed model automatically, or uses `OLLAMA_MODEL` if configured. Active search sessions last 30 minutes; restoring saved results renews the session without querying JobsPipe. Completed assessments are persisted with the customer's latest search. Long descriptions/profile histories are bounded to fit local inference; review the original posting for completeness. Search pagination remains independent of assessment.
+If Ollama is unavailable, search, the base matching percentage and Apply continue working. A new search can retry AI reviews. The server selects an installed model automatically, or uses `OLLAMA_MODEL` if configured. Active search sessions last 30 minutes; restoring saved results renews the session without querying JobsPipe. Completed assessments are persisted with the customer's latest search. Long descriptions/profile histories are bounded to fit local inference; review the original posting for completeness. Search pagination remains independent of assessment.
 
 ## Owner Dashboard
 

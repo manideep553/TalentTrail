@@ -12,9 +12,12 @@
   let versionBusy = false;
   let renamingVersion = false;
   let tailorContext = null;
+  let resumeViewerContext = null;
+  let resumeDownloadBusy = false;
   let pendingEmployee = null;
   let lastInteraction = Date.now();
   let lastActivityBroadcast = 0;
+  let workspaceReturnHash = "#customerDetails";
   const authChannel = typeof BroadcastChannel === "function" ? new BroadcastChannel("resume-auth") : null;
   for (const event of ["pointerdown", "keydown"]) window.addEventListener(event, () => {
     lastInteraction = Date.now();
@@ -70,6 +73,7 @@
   }
   function updateCustomerContext(customer) {
     activeCustomer = customer;
+    byId("applicationsCustomer").textContent = customer.name;
     byId("workspaceAvatar").textContent = customer.name.split(/\s+/).filter(Boolean).slice(0,2).map(part=>part[0]).join("").toUpperCase();
     byId("workspaceContact").innerHTML = `${customer.email?`<a href="mailto:${encodeURIComponent(customer.email)}"><i data-lucide="mail"></i>${safe(customer.email)}</a>`:""}${customer.mobile?`<a href="tel:${safe(customer.mobile.replace(/[^+\d]/g,""))}"><i data-lucide="phone"></i>${safe(customer.mobile)}</a>`:""}${customer.region?`<span><i data-lucide="map-pin"></i>${safe(customer.region)}</span>`:""}`;
     renderProfileOverview(window.resumeWorkspace.read());
@@ -151,12 +155,46 @@
     return result;
   }
   function showView(id) {
-    for (const view of ["authView", "businessView", "businessAdminView", "workspaceView", "teamView", "billingView", "ownerView", "ownerAccountsView"]) byId(view).hidden = view !== id;
+    for (const view of ["authView", "businessView", "businessAdminView", "workspaceView", "applicationsView", "teamView", "billingView", "ownerView", "ownerAccountsView"]) byId(view).hidden = view !== id;
     byId("sessionLoading").hidden = true;
+    document.title = id === "applicationsView" ? "Applications | TalentTrail" : "TalentTrail";
     window.scrollTo(0, 0);
   }
+  function showCustomerPage(previousHash = "") {
+    if (!user || !activeCustomer) return;
+    const applications = ["#applications", "#applicationProgress"].includes(window.location.hash);
+    if (applications && ["#customerDetails", "#jobBoard"].includes(previousHash)) workspaceReturnHash = previousHash;
+    if (window.location.hash === "#applicationProgress") window.history.replaceState(null, "", "#applications");
+    showView(applications ? "applicationsView" : "workspaceView");
+    byId("applicationsBackBtn").href = workspaceReturnHash;
+    if (applications) byId("applicationsHeading").focus({ preventScroll:true });
+    else if (["#customerDetails", "#jobBoard"].includes(window.location.hash)) {
+      const section = window.location.hash.slice(1);
+      window.requestAnimationFrame(() => {
+        if (byId("workspaceView").hidden || window.location.hash !== `#${section}`) return;
+        byId(section).scrollIntoView({block:"start"});
+        if (["#applications", "#applicationProgress"].includes(previousHash)) byId(section === "jobBoard" ? "jobBoardTitle" : "workspaceHeading").focus({preventScroll:true});
+      });
+    }
+  }
+  function openApplications(status) {
+    if (!user || !activeCustomer) return;
+    if (status) {
+      byId("applicationSearch").value = "";
+      byId("applicationDateFilter").value = "all";
+      byId("applicationStatusFilter").value = status;
+      renderApplicationHistory();
+    }
+    if (window.location.hash === "#applications") showCustomerPage();
+    else window.location.hash = "applications";
+  }
+  window.addEventListener("hashchange", event => {
+    if (byId("workspaceView").hidden && byId("applicationsView").hidden) return;
+    showCustomerPage(new URL(event.oldURL).hash);
+  });
   function showSignedOut(clearDrafts = true) {
     closeTailor();
+    closeResumeViewer();
     adminOperations.reset();
     stopAutosave();
     if (clearDrafts) try {
@@ -171,6 +209,8 @@
     window.resumeWorkspace.load();
     byId("customerRows").replaceChildren();
     byId("applicationHistory").replaceChildren();
+    byId("applicationsCustomer").textContent = "";
+    byId("applicationCount").textContent = "";
     byId("businessActivity").replaceChildren();
     byId("businessActivitySection").hidden = true;
     byId("teamAccountsBtn").hidden = true;
@@ -285,6 +325,7 @@
     stopAutosave();
     forget(selectionKey());
     activeCustomer = null;
+    if (["#applications", "#applicationProgress", "#customerDetails", "#jobBoard"].includes(window.location.hash)) window.history.replaceState(null,"",window.location.pathname + window.location.search);
     window.resumeWorkspace.load();
     errorAt("directoryError");
     renderDirectory();
@@ -335,16 +376,18 @@
   }
   byId("applicationSearch").addEventListener("input", renderApplicationHistory);
   for (const id of ["applicationStatusFilter", "applicationDateFilter"]) byId(id).addEventListener("change", renderApplicationHistory);
+  byId("refreshApplicationsBtn").addEventListener("click", async () => {
+    if (!activeCustomer) return;
+    byId("refreshApplicationsBtn").disabled = true;
+    try { await loadHistory(activeCustomer.id); } catch (error) { showToast(error.message); }
+    finally { byId("refreshApplicationsBtn").disabled = false; }
+  });
   byId("personalProgressTotals").addEventListener("click", event => {
     const button = event.target.closest("[data-progress-view]");
     if (!button) return;
     const view = button.dataset.progressView;
-    if (view === "opened") {
-      byId("applicationSearch").value = "";
-      byId("applicationDateFilter").value = "all";
-      byId("applicationStatusFilter").value = "opened";
-      renderApplicationHistory();
-      byId("applicationProgress").scrollIntoView({block:"start"});
+    if (view === "opened" || view === "applied") {
+      openApplications(view);
     } else {
       byId("jobView").value = view;
       byId("jobView").dispatchEvent(new Event("change", {bubbles:true}));
@@ -378,11 +421,13 @@
   });
   async function openCustomer(id) {
     closeTailor();
+    closeResumeViewer();
     const version = ++selectionVersion;
     const result = await api(`/api/customers/${id}`);
     if (version !== selectionVersion || !user) return;
     stopAutosave();
     activeCustomer = result.customer;
+    workspaceReturnHash = "#customerDetails";
     applicationRecords = [];
     byId("applicationSearch").value = "";
     byId("applicationStatusFilter").value = "all";
@@ -413,7 +458,8 @@
     byId("jobBoardTitle").textContent = business ? `Roles for ${activeCustomer.name}` : "Your next role";
     updateCustomerContext(activeCustomer);
     byId("applicationHistory").innerHTML = '<p class="muted">Loading activity...</p>';
-    showView("workspaceView");
+    showCustomerPage();
+    restoreResumeFile(id, result.customer.resumeVersionId, version);
     try {
       const result = await api(`/api/customers/${id}/resume-versions`);
       if (version !== selectionVersion || activeCustomer?.id !== id) return;
@@ -427,10 +473,20 @@
   function renderResumeVersions() {
     byId("resumeVersionSelect").innerHTML = resumeVersions.map(version => `<option value="${safe(version.id)}" ${version.id === activeCustomer?.resumeVersionId ? "selected" : ""}>${safe(version.name)}</option>`).join("");
   }
+  async function restoreResumeFile(id, versionId, selection) {
+    try {
+      const result = await api(`/api/customers/${id}/resume-file/${encodeURIComponent(versionId)}`);
+      if (selection !== selectionVersion || activeCustomer?.id !== id || activeCustomer.resumeVersionId !== versionId || !result.file) return;
+      const bytes = Uint8Array.from(atob(result.file.data), char => char.charCodeAt(0));
+      window.resumeWorkspace.restoreResume(new File([bytes], result.file.name));
+    } catch (error) {
+      if (selection === selectionVersion && activeCustomer?.id === id) showToast(`Could not restore uploaded resume: ${error.message}`);
+    }
+  }
   function versionControls(disabled) {
     versionBusy = disabled;
     byId("resumeForm").inert = disabled;
-    for (const id of ["resumeVersionSelect", "newResumeVersion", "renameResumeVersion", "saveResumeVersion"]) byId(id).disabled = disabled;
+    for (const id of ["resumeVersionSelect", "newResumeVersion", "renameResumeVersion", "saveResumeVersion", "viewSelectedResume", "downloadSelectedResume"]) byId(id).disabled = disabled;
   }
   async function changeResumeVersion(id, body) {
     const customerId = activeCustomer?.id;
@@ -467,12 +523,114 @@
     try { await changeResumeVersion(renamingVersion ? activeCustomer.resumeVersionId : "", {name:byId("resumeVersionName").value.trim()}); }
     catch (error) { errorAt("resumeVersionError", error.message); }
   });
+  function closeResumeViewer() {
+    resumeViewerContext=null;
+    byId("viewedResumeDocument").replaceChildren();
+    if(byId("resumeViewerDialog").open)byId("resumeViewerDialog").close();
+  }
+  async function selectedResumeSnapshot() {
+    if(!activeCustomer)throw new Error("Select a customer first.");
+    const id=activeCustomer.id, versionId=activeCustomer.resumeVersionId;
+    const saved=await window.portal.saveProfile(window.resumeWorkspace.read());
+    if(activeCustomer?.id!==id || activeCustomer.resumeVersionId!==versionId)throw new Error("Selected resume changed. Please try again.");
+    return {id,versionId,name:resumeVersions.find(item=>item.id===versionId)?.name || "Resume",profile:structuredClone(saved.profile),useUploadedPdf:/\.pdf$/i.test(activeCustomer.uploadedResume?.name || "")};
+  }
+  async function openResumeViewer() {
+    if(versionBusy)return;
+    try {
+      await showResumeViewer(await selectedResumeSnapshot());
+    } catch(error) {showToast(error.message);}
+  }
+  async function showResumeViewer(snapshot) {
+    resumeViewerContext=snapshot;
+    byId("resumeViewerLabel").textContent=snapshot.tailoring ? "TAILORED DRAFT" : "SAVED RESUME";
+    byId("resumeViewerHeading").textContent=snapshot.name;
+    const container=byId("viewedResumeDocument");
+    container.replaceChildren();
+    container.classList.toggle("pdf-preview",!!snapshot.useUploadedPdf);
+    if(!snapshot.useUploadedPdf)container.innerHTML=window.resumeWorkspace.render(snapshot.profile).html;
+    byId("resumeViewerStatus").hidden=true;
+    errorAt("resumeViewerError");
+    byId("resumeViewerDialog").showModal();
+    if(snapshot.useUploadedPdf) {
+      byId("resumeViewerStatus").textContent="Preparing your uploaded PDF...";
+      byId("resumeViewerStatus").hidden=false;
+      byId("downloadViewedResume").disabled=true;
+      try {
+        snapshot.pdfBlob=await fetchResumePdf(snapshot);
+        if(resumeViewerContext!==snapshot)return;
+        await window.resumeWorkspace.renderPdf(snapshot.pdfBlob,container,()=>resumeViewerContext===snapshot);
+        if(resumeViewerContext===snapshot)byId("resumeViewerStatus").hidden=true;
+      } catch(error) {
+        if(resumeViewerContext===snapshot) {byId("resumeViewerStatus").hidden=true;errorAt("resumeViewerError",error.message);}
+      } finally {byId("downloadViewedResume").disabled=false;}
+    }
+  }
+  async function fetchResumePdf(snapshot) {
+    const url=`/api/customers/${encodeURIComponent(snapshot.id)}/resume-versions/${encodeURIComponent(snapshot.versionId)}/${snapshot.tailoring ? "draft-pdf" : "pdf"}`;
+    const options={credentials:"same-origin"};
+    if(snapshot.tailoring)Object.assign(options,{method:"POST",headers:{"Content-Type":"application/json","X-CSRF-Token":csrf},
+      signal:tailorContext?.controller.signal,
+      body:JSON.stringify({name:snapshot.name,tailoring:snapshot.tailoring,expectedResumeSourceKey:snapshot.sourceKey,expectedResumeFileKey:snapshot.fileKey})});
+    const response=await fetch(url,options);
+    if(!response.ok) {
+      const result=await response.json();
+      if(response.status===401)showSignedOut();
+      throw new Error(result.error || "Could not download this resume.");
+    }
+    if(!response.headers.get("Content-Type")?.startsWith("application/pdf"))throw new Error("The server did not return a PDF. Please try again.");
+    return response.blob();
+  }
+  async function downloadResumeSnapshot(snapshot) {
+    const blob=snapshot.pdfBlob || await fetchResumePdf(snapshot);
+    if(activeCustomer?.id!==snapshot.id || activeCustomer.resumeVersionId!==snapshot.versionId || (snapshot.tailoring && !tailorContext))return false;
+    const blobUrl=URL.createObjectURL(blob), link=document.createElement("a");
+    link.href=blobUrl;
+    link.download=`${[snapshot.profile.fullName,snapshot.name].filter(Boolean).join(" - ").replace(/[\\/:*?"<>|\x00-\x1f\x7f]/g,"-").slice(0,140) || "Resume"}.pdf`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(()=>URL.revokeObjectURL(blobUrl),30000);
+    return true;
+  }
+  async function downloadSelectedResume() {
+    if(resumeDownloadBusy || versionBusy)return;
+    resumeDownloadBusy=true;
+    for(const id of ["downloadViewedResume","downloadSelectedResume"])byId(id).disabled=true;
+    errorAt("resumeViewerError");
+    try {
+      const snapshot=resumeViewerContext || await selectedResumeSnapshot();
+      byId("resumeViewerStatus").textContent="Preparing PDF...";
+      byId("resumeViewerStatus").hidden=false;
+      if(!await downloadResumeSnapshot(snapshot))return;
+      byId("resumeViewerStatus").textContent="PDF downloaded";
+      if(!resumeViewerContext)showToast("Resume PDF downloaded");
+    } catch(error) {
+      byId("resumeViewerStatus").hidden=true;
+      if(resumeViewerContext)errorAt("resumeViewerError",error.message);
+      else showToast(error.message);
+    } finally {
+      resumeDownloadBusy=false;
+      for(const id of ["downloadViewedResume","downloadSelectedResume"])byId(id).disabled=false;
+    }
+  }
+  byId("viewSelectedResume").addEventListener("click",openResumeViewer);
+  byId("downloadSelectedResume").addEventListener("click",downloadSelectedResume);
+  byId("downloadViewedResume").addEventListener("click",()=>resumeViewerContext?.tailoring ? downloadTailoredResume(resumeViewerContext) : downloadSelectedResume());
+  byId("closeResumeViewer").addEventListener("click",closeResumeViewer);
+  byId("resumeViewerDialog").addEventListener("close",closeResumeViewer);
   function closeTailor() {
     if (!tailorContext) return;
+    if(resumeViewerContext?.tailoring)closeResumeViewer();
     tailorContext.controller.abort();
     tailorContext = null;
     byId("tailorResumeForm").reset();
     byId("tailorChanges").replaceChildren();
+    byId("tailorTechnologyForm").reset();
+    byId("tailorTechnologyForm").hidden=true;
+    byId("tailorTechnologyList").replaceChildren();
+    byId("tailorTechnologyPlacements").replaceChildren();
+    byId("editTailorTechnologies").hidden=true;
     byId("tailorSkills").textContent = "";
     byId("tailorModel").textContent = "";
     byId("tailorLlamaAttribution").hidden = true;
@@ -482,9 +640,67 @@
   byId("closeTailorResume").addEventListener("click", closeTailor);
   byId("tailorResumeDialog").addEventListener("close", closeTailor);
   byId("tailorResumeDialog").addEventListener("cancel", event => {
-    if (tailorContext?.saving) event.preventDefault();
+    if (tailorContext?.saving || tailorContext?.exporting) event.preventDefault();
+  });
+  function renderTechnologyReview(context) {
+    const items=window.resumeTechnologies.review(context.profile,context.job);
+    context.technologyReview=items;
+    byId("tailorTechnologyCoverage").textContent=items.length ? `${items.filter(item=>item.listed || item.work.length).length} of ${items.length} posting technologies found in your resume` : "No technologies identified in this posting.";
+    byId("tailorTechnologyList").innerHTML=items.map((item,index)=>{
+      const existing=item.work[0],checked=!item.listed && !!existing;
+      const state=existing ? "Shown in work history" : item.listed ? "Listed; no work example" : item.mentioned ? "Mentioned; confirm usage" : "Not in your resume";
+      const options=(context.profile.experiences || []).map((role,i)=>`<option value="${i}" ${existing?.experienceIndex===i ? "selected" : ""}>${safe([role.title,role.company].filter(Boolean).join(" at ") || `Work entry ${i+1}`)}</option>`).join("");
+      return `<section class="tailor-tech-row"><div class="tailor-tech-heading"><h4>${safe(item.name)}</h4><span class="tailor-tech-state ${existing || item.listed ? "is-found" : ""}">${state}</span></div>
+        <label class="checkbox-label"><input type="checkbox" data-tailor-technology="${index}" ${checked ? "checked" : ""}>${item.listed ? `Add a ${safe(item.name)} work example` : `Include ${safe(item.name)}`}</label>
+        <fieldset id="tailor-technology-fields-${index}" class="tailor-tech-fields" ${checked ? "" : "hidden disabled"}><legend class="sr-only">${safe(item.name)} usage</legend>
+          <label for="tailor-technology-role-${index}">Where did you use ${safe(item.name)}?</label><select id="tailor-technology-role-${index}" required><option value="" ${!existing ? "selected" : ""}>Choose placement</option><option value="skills">Skills only (outside work)</option>${options}</select>
+          <label for="tailor-technology-evidence-${index}">What did you do with ${safe(item.name)}?</label><textarea id="tailor-technology-evidence-${index}" rows="3" maxlength="1000" required placeholder="Describe your actual task using ${safe(item.name)}">${safe(existing?.evidence || "")}</textarea>
+        </fieldset></section>`;
+    }).join("");
+    byId("tailorTechnologyForm").hidden=false;
+    byId("tailorResumeForm").hidden=true;
+    byId("tailorStatus").textContent="Review technology fit";
+    renderIcons();
+  }
+  byId("tailorTechnologyList").addEventListener("change",event=>{
+    const input=event.target.closest("[data-tailor-technology]");
+    if(!input)return;
+    const fields=byId(`tailor-technology-fields-${input.dataset.tailorTechnology}`);
+    fields.hidden=!input.checked;fields.disabled=!input.checked;
+  });
+  byId("tailorTechnologyForm").addEventListener("submit",async event=>{
+    event.preventDefault();
+    const context=tailorContext;
+    if(!context || context.generating || context.saving || context.exporting)return;
+    errorAt("tailorTechnologyError");
+    try {
+      const uses=context.technologyReview.flatMap((item,index)=>{
+        if(!byId("tailorTechnologyList").querySelector(`[data-tailor-technology="${index}"]`).checked)return [];
+        const role=byId(`tailor-technology-role-${index}`).value;
+        if(!role)throw new Error(`Choose where you used ${item.name}.`);
+        return [{technology:item.name,experienceIndex:role==="skills" ? null : Number(role),evidence:byId(`tailor-technology-evidence-${index}`).value.trim(),confirmed:true}];
+      });
+      context.technologyConfirmations=window.resumeTechnologies.confirmUses(context.profile,uses,context.job);
+      await generateTailor(context);
+    } catch(error) {errorAt("tailorTechnologyError",error.message);}
+  });
+  byId("editTailorTechnologies").addEventListener("click",()=>{
+    const context=tailorContext;
+    if(!context || context.generating || context.saving || context.exporting)return;
+    context.draft=null;
+    byId("tailorTechnologyForm").hidden=false;
+    byId("tailorResumeForm").hidden=true;
+    byId("retryTailorResume").hidden=true;
+    byId("editTailorTechnologies").hidden=true;
+    byId("tailorStatus").textContent="Review technology fit";
+    byId("tailorModel").textContent="";
+    errorAt("tailorError");
   });
   async function generateTailor(context) {
+    if(context.generating)return;
+    context.generating=true;
+    byId("tailorTechnologyForm").hidden=true;
+    byId("editTailorTechnologies").hidden=true;
     byId("tailorResumeForm").hidden = true;
     byId("retryTailorResume").hidden = true;
     byId("tailorStatus").textContent = "Preparing your draft with local AI...";
@@ -495,11 +711,19 @@
       await window.portal.saveProfile(window.resumeWorkspace.read());
       if (tailorContext !== context || activeCustomer?.id !== context.id) return;
       context.profile = structuredClone(activeCustomer.profile);
+      context.sourceKey = activeCustomer.resumeSourceKey;
+      context.uploadedResume=activeCustomer.uploadedResume;
+      if(/\.pdf$/i.test(context.uploadedResume?.name || ""))byId("tailorSource").textContent=`Based on ${context.uploadedResume.name}`;
       const draft = await api("/api/resume-tailor", {method:"POST", signal:context.controller.signal, body:JSON.stringify({
-        customerId:context.id, resumeVersionId:activeCustomer.resumeVersionId, expectedRevision:saveState.revision, job:context.job
+        customerId:context.id, resumeVersionId:activeCustomer.resumeVersionId, expectedRevision:saveState.revision,
+        expectedResumeSourceKey:activeCustomer.resumeSourceKey,expectedResumeFileKey:activeCustomer.uploadedResume?.key || "", job:context.job,technologyConfirmations:context.technologyConfirmations || []
       })});
       if (tailorContext !== context || activeCustomer?.id !== context.id) return;
       context.draft = draft;
+      byId("editTailorTechnologies").hidden=false;
+      const uses=draft.technologyConfirmations || [];
+      byId("tailorTechnologyPlacements").hidden=!uses.length;
+      byId("tailorTechnologyPlacements").innerHTML=uses.length ? `<h3>Confirmed technology placement</h3><ul>${uses.map(use=>`<li><strong>${safe(use.technology)}</strong><span>${safe(use.experienceIndex===null ? "Skills only" : [context.profile.experiences[use.experienceIndex].title,context.profile.experiences[use.experienceIndex].company].filter(Boolean).join(" at "))}</span></li>`).join("")}</ul>` : "";
       byId("tailorStatus").textContent = draft.cached ? "Saved AI draft ready for review" : "Draft ready for review";
       byId("tailorModel").textContent = `Model: ${draft.model}`;
       byId("tailorLlamaAttribution").hidden = !/llama3\.1/i.test(draft.model);
@@ -515,7 +739,8 @@
       byId("tailorStatus").textContent = "Draft not ready";
       errorAt("tailorError", error.message);
       byId("retryTailorResume").hidden = error.status === 409;
-    }
+      byId("editTailorTechnologies").hidden=false;
+    } finally {context.generating=false;}
   }
   async function startTailor(job) {
     if (!activeCustomer || versionBusy) return;
@@ -523,24 +748,31 @@
     const context = {id:activeCustomer.id, job:structuredClone(job), controller:new AbortController()};
     tailorContext = context;
     versionControls(true);
-    byId("closeTailorResume").disabled = false;
-    byId("saveTailoredResume").disabled = false;
+    tailorActionControls(false);
     byId("tailorJobHeading").textContent = `${job.title} at ${job.company}`;
     byId("tailorSource").textContent = `Based on ${resumeVersions.find(item=>item.id === activeCustomer.resumeVersionId)?.name || "selected resume"}`;
     const base = `${job.title} - ${job.company}`.slice(0, 54);
     let name = base, suffix = 2;
     while (resumeVersions.some(item=>item.name.toLowerCase() === name.toLowerCase())) name = `${base} (${suffix++})`;
     byId("tailorVersionName").value = name;
+    byId("tailorTechnologyForm").hidden=true;
+    byId("tailorResumeForm").hidden=true;
+    byId("editTailorTechnologies").hidden=true;
+    byId("retryTailorResume").hidden=true;
+    byId("tailorStatus").textContent="Checking technology fit...";
+    errorAt("tailorError");errorAt("tailorTechnologyError");
     byId("tailorResumeDialog").showModal();
-    await generateTailor(context);
+    try {
+      await window.portal.saveProfile(window.resumeWorkspace.read());
+      if(tailorContext!==context || activeCustomer?.id!==context.id)return;
+      context.profile=structuredClone(activeCustomer.profile);
+      renderTechnologyReview(context);
+    } catch(error) {if(tailorContext===context)errorAt("tailorError",error.message);}
   }
   byId("retryTailorResume").addEventListener("click", () => {
     if (tailorContext) generateTailor(tailorContext);
   });
-  byId("tailorResumeForm").addEventListener("submit", async event => {
-    event.preventDefault();
-    const context = tailorContext;
-    if (!context?.draft || context.saving) return;
+  function readTailoring(context) {
     const tailoring = {summary:context.profile.summary || "", experienceDetails:(context.profile.experiences || []).map(item=>item.details || "")};
     context.draft.changes.forEach((change,index) => {
       if (!byId("tailorChanges").querySelector(`[data-tailor-include="${index}"]`).checked) return;
@@ -548,23 +780,77 @@
       if (change.field === "summary") tailoring.summary = text;
       else tailoring.experienceDetails[change.index] = text;
     });
+    const uses=context.draft.technologyConfirmations || [];
+    if(uses.length) {
+      tailoring.technologyConfirmations=uses;
+      tailoring.technologies=window.resumeTechnologies.augment(context.profile,uses).technologies;
+    }
     if (byId("tailorReorder").checked) Object.assign(tailoring, {skills:context.draft.skills, technologies:context.draft.technologies});
+    return tailoring;
+  }
+  function tailoredResumeSnapshot() {
+    const context=tailorContext;
+    if(!context?.draft || activeCustomer?.id!==context.id || activeCustomer.resumeVersionId!==context.draft.sourceResumeVersionId)throw new Error("Selected resume changed. Generate a new draft.");
+    const tailoring=readTailoring(context), profile=structuredClone(context.profile);
+    Object.assign(profile,{summary:tailoring.summary,experiences:(profile.experiences || []).map((item,index)=>({...item,details:tailoring.experienceDetails[index]}))});
+    for(const key of ["skills","technologies"])if(tailoring[key]!==undefined)profile[key]=tailoring[key];
+    return {id:context.id,versionId:context.draft.sourceResumeVersionId,sourceKey:context.sourceKey,
+      name:byId("tailorVersionName").value.trim() || "Tailored resume",profile,tailoring,
+      fileKey:context.draft.sourceResumeFileKey || "",useUploadedPdf:/\.pdf$/i.test(context.uploadedResume?.name || "")};
+  }
+  function tailorActionControls(disabled) {
+    for(const id of ["viewTailoredResume","downloadTailoredResume","saveTailoredResume","closeTailorResume"])byId(id).disabled=disabled;
+  }
+  async function downloadTailoredResume(snapshot) {
+    const context=tailorContext;
+    if(!context?.draft || context.saving || context.exporting)return;
+    context.exporting=true;
+    tailorActionControls(true);
+    byId("downloadViewedResume").disabled=true;
+    errorAt("tailorError");errorAt("resumeViewerError");
+    byId("tailorStatus").textContent="Preparing PDF...";
+    if(resumeViewerContext) {byId("resumeViewerStatus").textContent="Preparing PDF...";byId("resumeViewerStatus").hidden=false;}
+    try {
+      if(!await downloadResumeSnapshot(snapshot || tailoredResumeSnapshot()))return;
+      if(tailorContext!==context)return;
+      byId("tailorStatus").textContent="PDF downloaded";
+      byId("resumeViewerStatus").textContent="PDF downloaded";
+    } catch(error) {
+      if(tailorContext!==context)return;
+      byId("tailorStatus").textContent="Draft ready for review";
+      byId("resumeViewerStatus").hidden=true;
+      errorAt(resumeViewerContext ? "resumeViewerError" : "tailorError",error.message);
+    } finally {
+      context.exporting=false;
+      tailorActionControls(false);
+      byId("downloadViewedResume").disabled=false;
+    }
+  }
+  byId("viewTailoredResume").addEventListener("click",async()=>{
+    if(!tailorContext?.draft || tailorContext.saving || tailorContext.exporting)return;
+    try {await showResumeViewer(tailoredResumeSnapshot());}
+    catch(error) {errorAt("tailorError",error.message);}
+  });
+  byId("downloadTailoredResume").addEventListener("click",()=>downloadTailoredResume());
+  byId("tailorResumeForm").addEventListener("submit", async event => {
+    event.preventDefault();
+    const context = tailorContext;
+    if (!context?.draft || context.saving || context.exporting) return;
+    const tailoring = readTailoring(context);
     context.saving = true;
-    byId("closeTailorResume").disabled = true;
-    byId("saveTailoredResume").disabled = true;
+    tailorActionControls(true);
     errorAt("tailorError");
     try {
-      await api(`/api/customers/${context.id}/resume-versions`, {method:"POST", body:JSON.stringify({name:byId("tailorVersionName").value.trim(), expectedRevision:context.draft.sourceRevision, tailoring})});
+      const saved=await api(`/api/customers/${context.id}/resume-versions`, {method:"POST", body:JSON.stringify({name:byId("tailorVersionName").value.trim(), expectedRevision:context.draft.sourceRevision,expectedResumeFileKey:context.draft.sourceResumeFileKey || "", tailoring})});
       if (tailorContext !== context) return;
       await openCustomer(context.id);
-      byId("resumePreview").scrollIntoView({block:"start"});
+      if(activeCustomer?.id===context.id && activeCustomer.resumeVersionId===saved.customer.resumeVersionId)await openResumeViewer();
       showToast("New resume version saved. Your original is unchanged.");
     } catch (error) {
       if (tailorContext === context) errorAt("tailorError", error.message);
     } finally {
       context.saving = false;
-      byId("closeTailorResume").disabled = false;
-      byId("saveTailoredResume").disabled = false;
+      tailorActionControls(false);
     }
   });
   async function onSignedIn(result) {
@@ -593,12 +879,25 @@
     tailorResume:startTailor,
     customerId: () => activeCustomer?.id || "",
     resumeVersionId: () => activeCustomer?.resumeVersionId || "default",
+    profileRevision: () => activeCustomer?.revision ?? null,
     securityHeaders: () => ({ "X-CSRF-Token": csrf }),
     queueProfileSave,
-    async saveProfile(profile) {
+    async saveResumeFile(file) {
       if (!activeCustomer) throw new Error("Select a customer first.");
+      const id = activeCustomer.id, versionId = activeCustomer.resumeVersionId;
+      const saved=await api(`/api/customers/${id}/resume-file/${encodeURIComponent(versionId)}`, {
+        method:"PUT", body:file,
+        headers:{"Content-Type":"application/octet-stream", "X-Resume-Name":encodeURIComponent(file.name)}
+      });
+      if(activeCustomer?.id===id && activeCustomer.resumeVersionId===versionId)activeCustomer.uploadedResume=saved.uploadedResume;
+    },
+    async saveProfile(profile) {
+      const state=saveState;
+      if (!activeCustomer || !state) throw new Error("Select a customer first.");
       queueProfileSave(profile);
       await flushProfile();
+      if(saveState!==state || activeCustomer?.id!==state.id) throw new Error("Customer changed while saving. Retry the search.");
+      return {profile:JSON.parse(state.saved),revision:state.revision};
     },
     async saveJobState(job, changes) {
       if (!activeCustomer) throw new Error("Select a customer first.");
@@ -866,14 +1165,16 @@
   };
   window.addEventListener("pageshow", event => { if (event.persisted) refreshSession(); });
   window.addEventListener("pagehide", () => {
+    if (saveState && activeCustomer) queueProfileSave(window.resumeWorkspace.read());
     const state = saveState;
     if (!state || state.latest === state.saved) return;
-    const body = JSON.stringify({ profile: JSON.parse(state.latest), expectedRevision: state.revision });
+    const body = JSON.stringify({ profile: JSON.parse(state.latest), expectedRevision: state.revision, expectedResumeVersionId:state.versionId });
     if (new Blob([body]).size < 60000) {
       fetch(`/api/customers/${state.id}`, { method: "PUT", credentials: "same-origin", keepalive: true, headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf }, body }).catch(() => {});
     }
   });
   window.addEventListener("beforeunload", event => {
+    if (saveState && activeCustomer) queueProfileSave(window.resumeWorkspace.read());
     if (saveState && saveState.latest !== saveState.saved && !saveState.draftAvailable) { event.preventDefault(); event.returnValue = ""; }
   });
   setInterval(async () => {

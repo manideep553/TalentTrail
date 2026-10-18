@@ -1,4 +1,33 @@
 const { companyMatches } = require("./company-preferences");
+const { postingKey } = require("./job-library");
+
+async function collectMatchingJobs({initial = [], pending, fetchPage, normalize, eligible, accept = () => true, target = 400, batchSize = 400, maxRounds = 10, maxJobs = 2000, deadline = Date.now()+60000}) {
+  const jobs=[...initial], warnings=new Set(), seen=new Set();
+  const keys=job=>[postingKey(job),job.providerId ? `provider:${job.providerId}` : ""].filter(Boolean);
+  jobs.forEach(job=>keys(job).forEach(key=>seen.add(key)));
+  const goal=jobs.filter(eligible).length+target;
+  let scanned=0;
+  let round=0;
+  for (;pending.length && jobs.length<maxJobs && jobs.filter(eligible).length<goal && round<maxRounds;round++) {
+    if (Date.now()>=deadline) {warnings.add("Search time limit reached. More postings can be loaded from the next page.");break;}
+    const previous=JSON.stringify(pending);
+    let page;
+    try {page=await fetchPage(pending,Math.min(batchSize,maxJobs-jobs.length),deadline);}
+    catch (error) {if (!jobs.length) throw error;warnings.add(error.message);break;}
+    for (const row of page.jobs) {
+      const job=normalize(row), identifiers=keys(job);
+      if (!job.url || !accept(job) || identifiers.some(key=>seen.has(key))) continue;
+      identifiers.forEach(key=>seen.add(key));jobs.push(job);
+    }
+    scanned+=page.scanned ?? page.jobs.length;
+    pending=page.pending;
+    if (page.classificationWarning) warnings.add(page.classificationWarning);
+    if (page.warning) {warnings.add(page.warning);break;}
+    if (pending.length && JSON.stringify(pending)===previous) {warnings.add("The job provider did not advance its results. Try again shortly.");break;}
+  }
+  if(round>=maxRounds && pending.length && jobs.filter(eligible).length<goal)warnings.add("Batch scan limit reached. Select Next to continue checking more postings.");
+  return {jobs,pending,scanned,warning:[...warnings].join(" ")};
+}
 
 async function collectJobs(plans, fetchPage, pending = null) {
   const jobs = [];
@@ -47,4 +76,4 @@ async function collectJobs(plans, fetchPage, pending = null) {
   }
   return { jobs, errors, companySearches: [...summaries.values()], continuations };
 }
-module.exports = { collectJobs };
+module.exports = { collectJobs, collectMatchingJobs };

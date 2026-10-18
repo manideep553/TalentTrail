@@ -102,6 +102,7 @@ const companyCareerSites = {
 
 const $ = (id) => document.getElementById(id);
 let uploadedResumeFile = null;
+let uploadedResumeUrl = "";
 let extractedResumeText = "";
 let workspaceGeneration = 0;
 let jobSearchVersion = 0;
@@ -109,6 +110,7 @@ let currentJobSearch = null;
 let currentJobSearchData = null;
 let loadingMoreJobs = false;
 let currentJobsPage = 1;
+let selectedJobCompanies = [];
 let jobRecords = new Map();
 let toastTimer;
 
@@ -131,6 +133,7 @@ function readForm() {
   data.experiences = readExperiences();
   data.totalExperience = calculateTotalExperience(data.experiences);
   data.fullName = [data.firstName, data.lastName].filter(Boolean).join(" ");
+  data.jobCompanies = [...selectedJobCompanies];
   return data;
 }
 
@@ -139,15 +142,12 @@ function profileChanged() {
 }
 
 function profileNameFields(data) {
-  if (data.firstName !== undefined || data.lastName !== undefined) {
-    return { firstName: String(data.firstName || ""), lastName: String(data.lastName || "") };
-  }
-  const parts = String(data.fullName || "").trim().split(/\s+/).filter(Boolean);
-  return { firstName: parts.shift() || "", lastName: parts.join(" ") };
+  return window.profileNames.fields(data);
 }
 
 function writeForm(data) {
   data = { ...data, ...profileNameFields(data) };
+  if(data.jobCompanies !== undefined || data.jobCompany !== undefined) selectedJobCompanies=window.jobLibrary.companySelection(data.jobCompanies ?? data.jobCompany);
   migrateContactDetails(data);
   fields.forEach((field) => {
     if (data[field] === undefined) return;
@@ -170,7 +170,6 @@ function renderRoleChoices() {
 }
 $("roleChoices").addEventListener("change", () => {
   $("roleCategories").value = [...$("roleChoices").querySelectorAll("input:checked")].map(input => input.value).join("\n");
-  updatePreview();
   profileChanged();
 });
 
@@ -359,6 +358,28 @@ async function extractPdfTextWithLibrary(buffer) {
   }
 }
 
+async function renderResumePdf(blob,container,isCurrent) {
+  if(!window.pdfjsLib)await loadScriptOnce("./pdf.min.js");
+  window.pdfjsLib.GlobalWorkerOptions.workerSrc="./pdf.worker.min.js";
+  const pdf=await window.pdfjsLib.getDocument({data:new Uint8Array(await blob.arrayBuffer()),isEvalSupported:false}).promise;
+  try {
+    if(pdf.numPages>20)throw new Error("This PDF is too long for the viewer. Download it to view all pages.");
+    for(let number=1;number<=pdf.numPages;number++) {
+      if(!isCurrent())return;
+      const page=await pdf.getPage(number),base=page.getViewport({scale:1});
+      const viewport=page.getViewport({scale:Math.min(1.5,850/base.width,Math.sqrt(1500000/(base.width*base.height)))});
+      const canvas=document.createElement("canvas");
+      canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);
+      canvas.setAttribute("role","img");canvas.setAttribute("aria-label",`Resume page ${number} of ${pdf.numPages}`);
+      await page.render({canvasContext:canvas.getContext("2d"),viewport}).promise;
+      const text=document.createElement("p");text.className="sr-only";
+      text.textContent=(await page.getTextContent()).items.map(item=>item.str).join(" ");
+      if(!isCurrent())return;
+      container.append(canvas,text);
+    }
+  } finally {await pdf.destroy();}
+}
+
 async function extractDocxText(buffer) {
   const mammothText = await extractDocxTextWithMammoth(buffer);
   if (mammothText) return mammothText;
@@ -493,10 +514,10 @@ function inferProfileFromResume(text) {
   const projectLines = getResumeSection(lines, /projects|project experience/i).slice(0, 8);
   const educationLines = getResumeSection(lines, /education|academics/i).slice(0, 4);
   const skills = uniqueItems([...splitList(skillsLines.join(", ")), ...extractLikelySkills(text)]).slice(0, 18);
-  const technologies = uniqueItems([...splitList(technologyLines.join(", ")), ...extractLikelyTechnologies(text)]).slice(0, 18);
+  const technologies = uniqueItems([...window.technologyInput.terms(technologyLines), ...extractLikelyTechnologies(text)]).slice(0, 32);
   const experiences = inferExperiences(experienceLines);
   const role = inferHeadline(lines);
-  const searchTitles = uniqueItems([role, ...experiences.map((experience) => experience.title).filter(Boolean)]).slice(0, 5);
+  const searchTitles = window.roleOptions.searchTitles([], [role, ...experiences.map((experience) => experience.title)]).slice(0, 5);
   const summary = summaryLines.length
     ? summaryLines.join(" ")
     : lines.slice(1, 4).filter((line) => !line.includes("@") && !/\d{7,}/.test(line)).join(" ");
@@ -553,8 +574,7 @@ function extractLikelySkills(text) {
 }
 
 function extractLikelyTechnologies(text) {
-  const techPattern = /\b(JavaScript|TypeScript|React|Angular|Vue|Node\.js|Python|Java|Spring|SQL|PostgreSQL|MySQL|MongoDB|AWS|Azure|GCP|Docker|Kubernetes|Git|Jira|Figma|Tableau|Power BI|Excel|Salesforce|HTML|CSS)\b/gi;
-  return uniqueItems(text.match(techPattern) || []);
+  return window.technologyInput.detect(text);
 }
 
 function inferExperiences(experienceLines) {
@@ -644,6 +664,7 @@ Extract resume details from the text below.
 Return ONLY valid JSON. Do not include markdown.
 Do not invent missing facts. Use empty strings or empty arrays when unknown.
 Dates must be YYYY-MM when possible.
+Job titles must be short role names, never responsibilities, resume sections or sentences.
 
 JSON shape:
 {
@@ -681,11 +702,18 @@ ${text.slice(0, 24000)}
         prompt
       })
     });
-    if (!response.ok) return null;
+    if (!response.ok) {
+      if (response.status === 422) {
+        const result = await response.json();
+        throw Object.assign(new Error(result.error || "This resume exceeds the local AI memory limit."), {status:422});
+      }
+      return null;
+    }
     const result = await response.json();
     const parsed = parseJsonFromText(result.response || "");
     return parsed ? normalizeOllamaResumeData(parsed) : null;
   } catch (error) {
+    if (error.status === 422) throw error;
     return null;
   }
 }
@@ -708,12 +736,12 @@ function normalizeOllamaResumeData(data) {
   const experiences = Array.isArray(data.experiences) ? data.experiences : [];
   migrateContactDetails(data);
   return {
-    ...profileNameFields(data),
+    ...window.profileNames.fromExtraction(data),
     mobile: data.mobile || data.phone || "",
     email: data.email || "",
     summary: data.summary || "",
     skills: arrayToList(data.skills),
-    technologies: arrayToList(data.technologies),
+    technologies: window.technologyInput.terms(data.technologies).slice(0,32).join(", "),
     experienceSummary: data.experienceSummary || "",
     experiences: experiences.length ? experiences.map((experience) => ({
       title: experience.title || "",
@@ -722,7 +750,7 @@ function normalizeOllamaResumeData(data) {
       endDate: normalizeMonthValue(experience.endDate),
       details: Array.isArray(experience.details) ? experience.details.join("\n") : String(experience.details || "")
     })) : [emptyExperience()],
-    jobTitles: arrayToLines(data.jobTitles),
+    jobTitles: window.roleOptions.searchTitles([],data.jobTitles).join("\n"),
     mustHaveKeywords: arrayToList(data.preferredKeywords)
   };
 }
@@ -743,23 +771,35 @@ function normalizeMonthValue(value) {
 async function autofillFromResume() {
   const generation = workspaceGeneration;
   const file = uploadedResumeFile;
+  const before = readForm();
   $("resumeUploadStatus").textContent = "Trying local Ollama extraction...";
-  const text = cleanResumeText(extractedResumeText || await readResumeFile(file));
+  let text;
+  try { text = cleanResumeText(extractedResumeText || await readResumeFile(file)); }
+  catch (error) {
+    if (generation === workspaceGeneration && file === uploadedResumeFile) $("resumeUploadStatus").textContent = `Resume saved. ${error.message}`;
+    return;
+  }
   if (generation !== workspaceGeneration || file !== uploadedResumeFile) return;
   if (!text) {
     $("resumeUploadStatus").textContent = "I could not extract readable text from this file. You can continue with manual fill.";
     return;
   }
-  const ollamaData = await extractResumeWithOllama(text);
+  let ollamaData;
+  try { ollamaData = await extractResumeWithOllama(text); }
+  catch (error) {
+    if (generation === workspaceGeneration && file === uploadedResumeFile) $("resumeUploadStatus").textContent = `Resume saved. ${error.message}`;
+    return;
+  }
   if (generation !== workspaceGeneration || file !== uploadedResumeFile) return;
+  const current = readForm();
   if (ollamaData) {
-    writeForm({ ...readForm(), ...ollamaData });
+    writeForm({ ...current, ...ollamaData, ...window.profileNames.fromExtraction(ollamaData, current, before) });
     $("resumeUploadStatus").textContent = "Resume details filled using local Ollama. Review and edit anything that needs cleanup.";
   } else {
-    writeForm({ ...readForm(), ...inferProfileFromResume(text) });
+    const inferred = inferProfileFromResume(text);
+    writeForm({ ...current, ...inferred, ...window.profileNames.fromExtraction(inferred, current, before) });
     $("resumeUploadStatus").textContent = "Ollama was unavailable or returned unusable JSON, so I used local fallback extraction. Review and edit anything that needs cleanup.";
   }
-  updatePreview();
   profileChanged();
 }
 
@@ -856,21 +896,15 @@ function bindExperienceControls() {
       experiences.splice(Number(button.dataset.removeExperience), 1);
       renderExperiences(experiences.length ? experiences : [emptyExperience()]);
       updateTotalExperienceDisplay();
-      updatePreview();
       profileChanged();
     });
   });
 }
 
 function calculateTotalExperience(experiences) {
-  const totalMonths = experiences.reduce((sum, experience) => {
-    if (!experience.startDate) return sum;
-    const start = monthValueToDate(experience.startDate);
-    const end = experience.endDate ? monthValueToDate(experience.endDate) : new Date();
-    if (!start || !end || end < start) return sum;
-    return sum + ((end.getFullYear() - start.getFullYear()) * 12) + (end.getMonth() - start.getMonth()) + 1;
-  }, 0);
-  if (!totalMonths) return "";
+  const calculated=window.experienceOptions.calculatedYears(experiences);
+  if (calculated===null) return "";
+  const totalMonths=Math.round(calculated*12);
   const years = Math.floor(totalMonths / 12);
   const months = totalMonths % 12;
   if (years && months) return `${years} years ${months} months`;
@@ -1058,12 +1092,6 @@ function escapeHtml(value) {
     .replace(/'/g, "&#039;");
 }
 
-function updatePreview() {
-  const result = buildResume(readForm());
-  $("resumePreview").innerHTML = result.html;
-  return result;
-}
-
 function buildCompanyCareerUrl(company, title, location) {
   const careerSite = companyCareerSites[company];
   if (!careerSite) {
@@ -1085,9 +1113,7 @@ function getPrimaryJobTitle(data) {
 function getSearchTitles(data) {
   const enteredTitles = window.roleOptions.searchTitles(data.roleCategories, data.jobTitles);
   if (enteredTitles.length) return enteredTitles;
-  const experienceTitles = uniqueItems((data.experiences || [])
-    .map((experience) => experience.title)
-    .filter(Boolean));
+  const experienceTitles = window.roleOptions.searchTitles([], (data.experiences || []).map((experience) => experience.title));
   return experienceTitles.length ? experienceTitles : ["Role title needed"];
 }
 
@@ -1164,7 +1190,7 @@ function buildJobApiPayload(data) {
     stateCode: data.stateCode || "",
     cities,
     location: data.location || "",
-    technologies: splitList(data.technologies),
+    technologies: window.technologyInput.terms(data.technologies),
     skills: splitList(data.mustHaveKeywords || data.skills).slice(0, 8),
     preferredCompanies: window.companyPreferences.parseCompanies(data.preferredCompanies),
     preferredCompaniesOnly: Boolean(data.preferredCompaniesOnly),
@@ -1189,11 +1215,13 @@ function enrichRealJobs(jobs, data) {
   });
 }
 
-async function fetchRealJobs(data, continuation = "") {
+async function fetchRealJobs(data, continuation = "", companies = [], workMode = "all") {
   const payload = buildJobApiPayload(data);
   const params = new URLSearchParams();
   params.set("customerId", window.portal?.customerId() || "");
   params.set("resumeVersionId", window.portal?.resumeVersionId() || "default");
+  const revision=window.portal?.profileRevision?.();
+  if(Number.isInteger(revision))params.set("profileRevision",String(revision));
   params.set("title", payload.title);
   payload.titles.forEach(title => params.append("titles", title));
   params.set("location", payload.location);
@@ -1209,6 +1237,10 @@ async function fetchRealJobs(data, continuation = "") {
   params.set("yearsOfExperience", String(payload.yearsOfExperience));
   params.set("remoteOnly", String(payload.remoteOnly));
   const query = continuation ? new URLSearchParams({ continuation }) : params;
+  if(continuation && companies.length) {
+    companies.forEach(company=>query.append("companies",company));
+    query.set("workMode",workMode);
+  }
   let response;
   try { response = await fetch(`${getLocalServerBase()}/api/jobs?${query.toString()}`); }
   catch { throw new Error("Cannot reach the app server. Check that it is running, then retry. Your loaded jobs are still available."); }
@@ -1236,8 +1268,13 @@ function jobSearchFromResponse(result, data) {
     technologyStage: result.technologyStage,
     technologyCounts: result.technologyCounts,
     experienceGroups: result.experienceGroups,
+    experienceRange: result.experienceRange,
+    includeUnspecifiedExperience:Boolean(result.includeUnspecifiedExperience),
+    matchCandidate:result.matchCandidate,
     hasMore: Boolean(result.hasMore),
     continuation: result.continuation || "",
+    companyContinuations:result.companyContinuations || {},
+    companyBatch:result.companyBatch,
     warning: result.warning || "",
     resultLimitReached: Boolean(result.resultLimitReached),
     relaxedExperienceFilter: Boolean(result.relaxedExperienceFilter)
@@ -1262,26 +1299,17 @@ let fitObserver;
 const failedFitSearches = new Set();
 
 function resumeMatchMarkup(job) {
-  const summary = window.fitMeter.summarize(job.assessment);
-  const labels = { experience: "YOE", technologies: "Technologies" };
-  return `<div class="fit-heading"><span>Resume match <small>AI review</small></span><span>${escapeHtml(job.fitPending && !summary.assessed ? "Reviewing..." : summary.label)}</span></div>
-    <div class="resume-match-bar" role="group" aria-label="Resume match checks" aria-busy="${Boolean(job.fitPending)}">${summary.segments.map(item => {
-      const matched = item.status === "aligned";
-      const status = matched ? "Matched" : item.status === "gap" ? "Not matched" : "Not confirmed";
-      return `<div class="resume-match-check"><span class="resume-match-label">${labels[item.key]}</span><progress class="resume-match-segment" data-matched="${matched}" value="${item.value}" max="1" role="meter" aria-label="${labels[item.key]}" aria-valuemin="0" aria-valuemax="1" aria-valuenow="${item.value}" aria-valuetext="${escapeHtml(item.detail || status)}" title="${escapeHtml(item.detail || status)}"></progress></div>`;
-    }).join("")}</div>`;
+  const scores=window.fitMeter.barScores(job);
+  return `<div class="job-health">${[
+    {key:"technology",label:"Technology",name:"Technology match",description:"Listed technologies demonstrated by the profile; refined by AI when available."},
+    {key:"other",label:"Profile fit",name:"Profile fit",description:"Experience, role and requirements, equally weighted. Unknown checks receive no credit. Posting date is excluded."}
+  ].map(bar=>`<div class="job-health-item" title="${bar.description}"><div class="job-health-label"><span>${bar.label}</span><span class="job-health-percentage">${scores[bar.key]}%</span></div><progress class="resume-match-segment" value="${scores[bar.key]}" max="100" role="meter" aria-label="${bar.name}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${scores[bar.key]}" aria-valuetext="${scores[bar.key]}% match"></progress></div>`).join("")}</div>`;
 }
 
 function showJobAssessment(card, job, message = "") {
-  const fit = job.assessment;
   const panel = card.querySelector(".job-fit");
-  if (job.libraryJob) { panel.innerHTML = resumeMatchMarkup(job); return; }
-  if (fit?.role && Array.isArray(fit.technologyChecks)) {
-    panel.innerHTML = resumeMatchMarkup(job);
-  } else {
-    panel.innerHTML = `${resumeMatchMarkup(job)}<div class="fit-waiting" ${job.fitPending ? 'aria-busy="true"' : ""}><p class="fit-caption">${escapeHtml(message || (job.fitPending ? "Reviewing experience and requirements..." : "Awaiting fit assessment"))}</p><button type="button" class="fit-retry" ${job.fitPending ? "disabled" : ""}>Assess fit</button></div>`;
-    panel.querySelector("button").addEventListener("click", () => enqueueFit(currentJobSearch, job, card));
-  }
+  panel.innerHTML = resumeMatchMarkup(job);
+  panel.dataset.reviewStatus = message ? "unavailable" : job.fitPending ? "pending" : "ready";
 }
 
 function enqueueFit(search, job, card) {
@@ -1308,7 +1336,11 @@ async function drainFitQueue() {
           body: JSON.stringify({ searchId: task.searchId, jobId: task.job.id }) });
         const result = await response.json();
         if (!response.ok || !result.ok) throw new Error(result.error || "Assessment failed. Retry shortly.");
-        if (active()) task.job.assessment = result.assessment;
+        if (active()) {
+          task.job.assessment = result.assessment;
+          task.job.matchScore = result.matchScore || window.fitMeter.matchScore(task.job,currentJobSearch.matchCandidate);
+          task.job.profileMatch = task.job.matchScore.percentage/100;
+        }
         task.job.fitPending = false;
         if (active()) {
           const card = activeCard();
@@ -1363,16 +1395,71 @@ function sortJobCards(search) {
   const cards = new Map([...container.children].map(card => [Number(card.dataset.jobIndex), card]));
   const indices = new Map(search.jobs.map((job, index) => [job, index]));
   const focused = document.activeElement;
-  window.fitMeter.rankJobs(search.jobs, $("jobSort").value || "experience").forEach((job, position) => {
+  window.fitMeter.rankJobs(search.jobs, $("jobSort").value || "best").forEach((job, position) => {
     const card = cards.get(indices.get(job));
     if (card && container.children[position] !== card) container.insertBefore(card, container.children[position] || null);
   });
   if (focused && container.contains(focused) && document.activeElement !== focused) focused.focus({ preventScroll: true });
 }
 
+function filterCompanyChoices() {
+  const query=window.jobLibrary.companyKey($("jobCompanySearch").value);
+  const container=$("jobCompanyOptions"),focused=document.activeElement;
+  const rows=[...container.querySelectorAll("[data-company-option]")].sort((a,b)=>
+    Number(b.querySelector("input").checked)-Number(a.querySelector("input").checked) || a.dataset.companyOption.localeCompare(b.dataset.companyOption,undefined,{sensitivity:"base"}));
+  let matches=0;
+  for(const [index,row] of rows.entries()) {
+    row.hidden=!row.querySelector("input").checked && !window.jobLibrary.companyKey(row.dataset.companyOption).includes(query);
+    if(container.children[index+1]!==row)container.insertBefore(row,container.children[index+1] || null);
+    if(!row.hidden)matches++;
+  }
+  if(focused && container.contains(focused) && document.activeElement!==focused)focused.focus({preventScroll:true});
+  $("jobCompanyEmpty").hidden=matches>0;
+  $("jobCompanyEmpty").textContent=query ? "No companies found." : "No companies loaded yet.";
+}
+
+function renderJobCompanyFilter(search) {
+  const jobs=window.jobLibrary.filterJobs(search.jobs,jobRecords,$("jobView").value || "results",$("jobWorkMode").value || "all");
+  const companies=window.jobLibrary.companyFacets(jobs),selected=new Set(selectedJobCompanies.map(window.jobLibrary.companyKey));
+  $("jobCompanyTotal").textContent=String(companies.length);
+  for(const name of selectedJobCompanies)if(!companies.some(company=>window.jobLibrary.companyKey(company.name)===window.jobLibrary.companyKey(name)))companies.push({name,count:0});
+  const option=(name,count,all=false)=>`<label class="job-company-choice" ${all ? "" : `data-company-option="${escapeHtml(name)}"`}><input type="checkbox" name="jobCompanyChoice" value="${escapeHtml(name)}" ${(all ? !selected.size : selected.has(window.jobLibrary.companyKey(name))) ? "checked" : ""}><span class="job-company-name">${all ? "All companies" : escapeHtml(name)}</span><span class="job-company-count">${count}</span></label>`;
+  $("jobCompanyOptions").innerHTML=option("",jobs.length,true)+companies.map(company=>option(company.name,company.count)).join("");
+  filterCompanyChoices();
+}
+
+function selectJobCompany(company,checked=true) {
+  const key=window.jobLibrary.companyKey(company);
+  selectedJobCompanies=key ? selectedJobCompanies.filter(name=>window.jobLibrary.companyKey(name)!==key) : [];
+  if(key && checked)selectedJobCompanies.push(company);
+  const selected=new Set(selectedJobCompanies.map(window.jobLibrary.companyKey));
+  for(const input of $("jobCompanyOptions").querySelectorAll('input[name="jobCompanyChoice"]'))input.checked=input.value ? selected.has(window.jobLibrary.companyKey(input.value)) : !selected.size;
+  filterCompanyChoices();
+  $("jobCompanyOptions").scrollTop=0;
+  currentJobsPage=1;
+  if(currentJobSearch)updateJobPagination(currentJobSearch);
+  profileChanged();
+}
+
+function postedDetailsMarkup(job) {
+  const salary = typeof job.salary === "string" ? job.salary.trim() : "";
+  return `<span class="job-posted-compensation"><span class="job-posted-date">${escapeHtml(job.posted || "")}</span>${salary ? `<span class="job-salary">${escapeHtml(salary)}</span>` : ""}</span>`;
+}
+
+function appliedTimeMarkup(record) {
+  if(!window.jobLibrary.isApplied(record) || typeof record.appliedAt!=="string")return "";
+  const date=new Date(record.appliedAt);
+  if(Number.isNaN(date.getTime()))return "";
+  const label=new Intl.DateTimeFormat(undefined,{year:"numeric",month:"short",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:true,timeZoneName:"short"}).format(date);
+  return `<time class="job-applied-time" datetime="${escapeHtml(date.toISOString())}" aria-label="Marked applied on ${escapeHtml(label)}">${escapeHtml(label)}</time>`;
+}
+
 function renderJobSearchResults(search, fallbackMessage = "", appendFrom = 0) {
   const expanded = new Set([...document.querySelectorAll('.job-card-top[aria-expanded="true"]')].map(button => currentJobSearch?.jobs[Number(button.dataset.jobToggle)]).filter(Boolean).map(window.jobLibrary.postingKey));
   search.jobs = window.jobLibrary.mergeJobs(search.jobs, jobRecords);
+  const payload = buildJobApiPayload(currentJobSearchData || readForm());
+  const matchCandidate = search.matchCandidate || {yearsOfExperience:payload.yearsOfExperience,technologies:payload.technologies.join(",")};
+  search.jobs.forEach(job=>window.fitMeter.annotateJob(job,matchCandidate));
   if (!appendFrom && search.searchId !== currentJobSearch?.searchId) currentJobsPage = 1;
   currentJobSearch = search;
   $("jobPagingStatus").textContent = search.warning || "";
@@ -1380,12 +1467,15 @@ function renderJobSearchResults(search, fallbackMessage = "", appendFrom = 0) {
   $("jobResultsEnd").textContent = search.resultLimitReached ? "Result limit reached. Refine the search to explore more postings." : "All available results loaded for this search.";
   $("jobEmpty").hidden = search.jobs.length > 0;
   $("jobEmpty").querySelector("h3").textContent = fallbackMessage ? "No opportunities to display" : "A new opportunity starts here";
+  const experienceRange = search.experienceRange || (search.experienceGroups ? {min:search.experienceGroups.lower.min, max:search.experienceGroups.current.max} : null);
+  const formatYears = value => Number(value).toLocaleString("en", {maximumFractionDigits:2});
   $("searchSummary").innerHTML = `
     <strong>${escapeHtml(search.query || "General job search")}</strong>
     <span>${escapeHtml(search.location || "Any location")}</span>
     <span>${search.jobs.filter(job => !job.libraryJob).length} ${search.isReal ? "real postings" : "opportunities"} loaded</span>
-    ${search.experienceGroups ? ["lower", "current"].map(key => { const group = search.experienceGroups[key]; return `<span>${escapeHtml(group.min)} to &lt;${escapeHtml(group.max)} YOE: ${escapeHtml(group.count)} jobs</span>`; }).join("") : ""}
-    ${search.technologyStage && search.technologyStage !== "all" ? `<span>${search.technologyCounts?.matched || 0} technology matches; ${search.technologyCounts?.unspecified || 0} with no technologies detected</span><span>${search.technologyStage === "matched" ? "Technology search stage" : "Adding roles with no technologies detected"}</span>` : ""}
+    ${experienceRange ? `<span>Experience: ${escapeHtml(formatYears(experienceRange.min))} to ${escapeHtml(formatYears(experienceRange.max))} years (inclusive)</span>` : ""}
+    ${search.includeUnspecifiedExperience ? `<span>${Number(search.experienceGroups?.unspecified?.count) || 0} with experience not specified</span>` : ""}
+    ${search.technologyStage && search.technologyStage !== "all" ? `<span>${search.technologyCounts?.matched || 0} technology matches; ${search.technologyCounts?.unspecified || 0} with no technologies listed</span>` : ""}
     ${(search.companySearches || []).map(item => `<span class="company-search-result">${escapeHtml(item.company)}: ${item.status === "failed" ? "search failed" : `${item.count} shown${item.excludedByExperience ? `; ${item.excludedByExperience} excluded by experience` : ""}${item.status === "partial" ? " (search incomplete)" : ""}`}</span>`).join("")}
     ${search.relaxedExperienceFilter ? "<span>Showing real postings; some do not list an exact matching YOE range.</span>" : ""}
     ${fallbackMessage ? `<span>${escapeHtml(fallbackMessage)}</span>` : ""}
@@ -1400,7 +1490,7 @@ function renderJobSearchResults(search, fallbackMessage = "", appendFrom = 0) {
           <h3>${escapeHtml(job.title)}</h3>
           <span class="job-viewed-label" ${state?.viewed ? "" : "hidden"}>Viewed</span>
           <div class="job-subline">
-            <div class="job-inline-meta"><span class="job-company">${escapeHtml(job.company)}</span><span class="job-source">${escapeHtml(job.source)}</span><span>${escapeHtml(job.workMode)}</span>${job.requiredExperience ? `<span>${escapeHtml(job.requiredExperience)}</span>` : ""}<span>${escapeHtml(job.posted)}</span></div>
+            <div class="job-inline-meta"><span class="job-company">${escapeHtml(job.company)}</span><span class="job-source">${escapeHtml(job.source)}</span><span>${escapeHtml(job.workMode)}</span>${job.requiredExperience ? `<span>${escapeHtml(job.requiredExperience)}</span>` : ""}${postedDetailsMarkup(job)}</div>
             <span class="job-location"><i data-lucide="map-pin"></i>${escapeHtml(job.location)}</span>
           </div>
         </div>
@@ -1409,8 +1499,7 @@ function renderJobSearchResults(search, fallbackMessage = "", appendFrom = 0) {
       <div class="job-card-actions">
         <div class="job-fit" aria-live="polite"></div>
         <div class="job-card-footer">
-          <label class="job-applied"><input type="checkbox" data-applied-job="${index}" aria-label="Applied to ${escapeHtml(job.title)}" ${window.jobLibrary.isApplied(state) ? "checked" : ""}>Applied</label>
-          ${window.jobLibrary.isApplied(state)?`<span class="already-applied-note">Already applied${state?.appliedName?` by ${escapeHtml(state.appliedName)}`:""}${state?.appliedAt?` · ${escapeHtml(state.appliedAt.slice(0,10))}`:""}</span>`:""}
+          <div class="job-applied-status"><label class="job-applied"><input type="checkbox" data-applied-job="${index}" aria-label="Applied to ${escapeHtml(job.title)}" ${window.jobLibrary.isApplied(state) ? "checked" : ""}>Applied</label>${appliedTimeMarkup(state)}</div>
           <button type="button" class="icon-button job-save" data-save-job="${index}" aria-label="${state?.saved ? "Unsave" : "Save"} job" title="${state?.saved ? "Unsave" : "Save"} job" aria-pressed="${Boolean(state?.saved)}"><i data-lucide="bookmark"></i></button>
           <button type="button" class="icon-button job-hide" data-hide-job="${index}" aria-label="${state?.hidden ? "Restore" : "Hide"} job" title="${state?.hidden ? "Restore" : "Hide"} job"><i data-lucide="${state?.hidden ? "eye" : "eye-off"}"></i></button>
           <button type="button" class="icon-button" data-tailor-job="${index}" aria-label="Tailor resume for ${escapeHtml(job.title)}" title="Tailor resume"><i data-lucide="file-pen-line"></i></button>
@@ -1444,6 +1533,7 @@ function renderJobSearchResults(search, fallbackMessage = "", appendFrom = 0) {
   `;
   }).join("");
   $("jobLinks").innerHTML = cards;
+  renderJobCompanyFilter(search);
   bindJobToggles();
   for (const button of document.querySelectorAll("[data-job-toggle]")) if (expanded.has(window.jobLibrary.postingKey(search.jobs[Number(button.dataset.jobToggle)]))) button.click();
   bindJobAssessments(search, 0);
@@ -1455,10 +1545,10 @@ function renderJobSearchResults(search, fallbackMessage = "", appendFrom = 0) {
 
 function updateJobPagination(search) {
   const view = $("jobView").value || "results";
-  const filtered = new Set(window.jobLibrary.filterJobs(search.jobs, jobRecords, view, $("jobWorkMode").value || "all"));
+  const filtered = new Set(window.jobLibrary.filterJobs(search.jobs, jobRecords, view, $("jobWorkMode").value || "all",selectedJobCompanies));
   const cards = [...$("jobLinks").children];
   const visible = cards.filter(card => filtered.has(search.jobs[Number(card.dataset.jobIndex)]));
-  const hasMore = view === "results" && search.hasMore;
+  const hasMore = view === "results" && window.jobLibrary.canLoadMore(search,selectedJobCompanies,$("jobWorkMode").value || "all");
   const model = window.jobPagination.pageModel(visible.length, currentJobsPage, hasMore);
   currentJobsPage = model.page;
   cards.forEach(card => { card.hidden = true; });
@@ -1479,8 +1569,8 @@ function updateJobPagination(search) {
 function goToJobPage(page) {
   if (loadingMoreJobs || $("findJobsBtn").disabled || !currentJobSearch) return;
   const view = $("jobView").value || "results";
-  const total = window.jobLibrary.filterJobs(currentJobSearch.jobs, jobRecords, view, $("jobWorkMode").value || "all").length;
-  const model = window.jobPagination.pageModel(total, currentJobsPage, view === "results" && currentJobSearch.hasMore);
+  const total = window.jobLibrary.filterJobs(currentJobSearch.jobs, jobRecords, view, $("jobWorkMode").value || "all",selectedJobCompanies).length;
+  const model = window.jobPagination.pageModel(total, currentJobsPage, view === "results" && window.jobLibrary.canLoadMore(currentJobSearch,selectedJobCompanies,$("jobWorkMode").value || "all"));
   if (page > model.pages && model.next) return loadMoreJobs(page);
   currentJobsPage = page;
   updateJobPagination(currentJobSearch);
@@ -1505,7 +1595,7 @@ async function updateJobSearches() {
       addPreferredCompany();
     }
   }
-  const formData = readForm();
+  let formData = readForm();
   try {
     const years = window.experienceOptions.effectiveYears(formData, formData.totalExperience ? experienceYearsNumber(formData.totalExperience) : null);
     if (years === null) throw new Error("Add dated experience or enter an experience override before searching.");
@@ -1519,6 +1609,9 @@ async function updateJobSearches() {
   currentJobSearchData = formData;
   $("jobSort").value = "best";
   formData.jobSort = "best";
+  selectedJobCompanies=[];
+  $("jobCompanySearch").value="";
+  formData.jobCompanies=[];
   currentJobSearch = null;
   currentJobsPage = 1;
   $("jobPaging").hidden = true;
@@ -1533,6 +1626,9 @@ async function updateJobSearches() {
     return;
   }
   if (!getPrimaryJobTitle(formData) || getPrimaryJobTitle(formData) === "Role title needed") {
+    document.querySelector('[data-tab="search"]').click();
+    $("roleChoices").scrollIntoView({block:"center"});
+    showToast("Select a role or enter a short job title. Resume descriptions are not job titles.");
     return renderJobSearchResults({
       query: "Add a role title to search real postings",
       location: [formData.location, formData.country].filter(Boolean).join(", "),
@@ -1552,8 +1648,10 @@ async function updateJobSearches() {
   $("refreshJobsBtn").disabled = true;
   $("refreshJobsBtn").classList.add("is-loading");
   try {
-    await window.portal.saveProfile(formData);
+    const saved=await window.portal.saveProfile(formData);
     if (generation !== workspaceGeneration) return;
+    formData=saved?.profile || readForm();
+    currentJobSearchData=formData;
     const realSearch = await fetchRealJobs(formData);
     if (generation !== workspaceGeneration) return;
     if (realSearch.jobs.length) {
@@ -1582,24 +1680,33 @@ async function updateJobSearches() {
 }
 
 async function loadMoreJobs(targetPage = currentJobsPage + 1) {
-  if (loadingMoreJobs || $("findJobsBtn").disabled || !currentJobSearch?.hasMore || !currentJobSearch.continuation) return;
+  const companies=[...selectedJobCompanies],workMode=$("jobWorkMode").value || "all";
+  if (loadingMoreJobs || $("findJobsBtn").disabled || !currentJobSearch || !window.jobLibrary.canLoadMore(currentJobSearch,companies,workMode)) return;
+  const continuation=companies.length ? currentJobSearch.searchId : currentJobSearch.continuation;
+  if(!continuation)return;
   const generation = workspaceGeneration;
   const previous = currentJobSearch;
   loadingMoreJobs = true;
   updateJobPagination(previous);
   $("findJobsBtn").disabled = true;
   $("refreshJobsBtn").disabled = true;
-  $("jobPagingStatus").textContent = "Loading more postings...";
+  $("jobPagingStatus").textContent = companies.length ? "Finding 50 new matches for selected companies..." : "Loading more postings...";
   try {
-    const result = await fetchRealJobs(currentJobSearchData, previous.continuation);
+    const result = await fetchRealJobs(currentJobSearchData, continuation, companies, workMode);
     if (generation !== workspaceGeneration) return;
     const previousJobs = previous.jobs.filter(job => !job.libraryJob);
-    const keys = new Set(previousJobs.map(job => [job.title, job.company, job.url].join("|")));
-    const added = result.jobs.filter(job => !keys.has([job.title, job.company, job.url].join("|")));
+    const keys = new Set(previousJobs.flatMap(job=>[window.jobLibrary.postingKey(job),job.providerId ? `provider:${job.providerId}` : ""].filter(Boolean)));
+    const added = result.jobs.filter(job=>{
+      const identifiers=[window.jobLibrary.postingKey(job),job.providerId ? `provider:${job.providerId}` : ""].filter(Boolean);
+      if(identifiers.some(key=>keys.has(key)))return false;
+      identifiers.forEach(key=>keys.add(key));return true;
+    });
     const merged = { ...result, jobs: [...previousJobs, ...added] };
-    currentJobsPage = Math.min(targetPage, Math.max(1, Math.ceil(merged.jobs.length / window.jobPagination.pageSize)));
+    const sameScope=window.jobLibrary.companySearchKey(companies,workMode)===window.jobLibrary.companySearchKey(selectedJobCompanies,$("jobWorkMode").value || "all");
+    if(sameScope)currentJobsPage=targetPage;
     renderJobSearchResults(merged, "", previous.jobs.length);
-    if (!added.length && result.hasMore && !result.warning) $("jobPagingStatus").textContent = "No additional matches in this batch. Select Next to check the next batch.";
+    if(companies.length && !result.warning)$("jobPagingStatus").textContent=`${result.companyBatch?.added ?? added.length} new matching jobs loaded.${result.companyBatch?.hasMore ? "" : " No more matches available for these companies."}`;
+    if (!added.length && window.jobLibrary.canLoadMore(result,companies,workMode) && !result.warning) $("jobPagingStatus").textContent = "No additional matches in this batch. Select Next to check the next batch.";
     if (added.length) $("jobBoard").scrollIntoView({ behavior: "auto", block: "start" });
   } catch (error) {
     if (generation === workspaceGeneration) {
@@ -1703,18 +1810,6 @@ async function saveProfile() {
   } catch (error) { showToast(error.message); }
 }
 
-function downloadHtml() {
-  const resumeHtml = $("resumePreview").outerHTML;
-  const documentHtml = `<!doctype html><html><head><meta charset="utf-8"><title>Resume</title><link rel="stylesheet" href="./styles.css"></head><body>${resumeHtml}</body></html>`;
-  const blob = new Blob([documentHtml], { type: "text/html" });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = "tailored-resume.html";
-  link.click();
-  URL.revokeObjectURL(url);
-}
-
 const tabHeadings = {
   profile: ["PROFILE", "Personal details", "01 / 03"],
   experience: ["EXPERIENCE", "Work experience", "02 / 03"],
@@ -1750,54 +1845,82 @@ document.querySelectorAll(".tab").forEach((tab, index, tabs) => {
 $("saveBtn").addEventListener("click", saveProfile);
 $("findJobsBtn").addEventListener("click", updateJobSearches);
 $("refreshJobsBtn").addEventListener("click", updateJobSearches);
+function setResumeDownload(file) {
+  if (uploadedResumeUrl) URL.revokeObjectURL(uploadedResumeUrl);
+  uploadedResumeUrl = file ? URL.createObjectURL(file) : "";
+  const link = $("downloadUploadedResume");
+  link.hidden = !file;
+  if (file) {
+    link.href = uploadedResumeUrl;
+    link.download = file.name;
+  } else {
+    link.removeAttribute("href");
+    link.removeAttribute("download");
+  }
+}
+function restoreUploadedResume(file) {
+  if (uploadedResumeFile) return;
+  uploadedResumeFile = file;
+  $("resumeFileName").textContent = file.name;
+  $("resumeChoiceActions").hidden = false;
+  $("resumeUploadStatus").textContent = "Resume saved. Ready for autofill.";
+  setResumeDownload(file);
+}
 $("resumeFile").addEventListener("change", async (event) => {
-  uploadedResumeFile = event.target.files[0] || null;
-  const generation = workspaceGeneration;
-  const file = uploadedResumeFile;
-  $("resumeFileName").textContent = uploadedResumeFile ? uploadedResumeFile.name : "Upload a resume to start from an existing profile.";
-  $("resumeChoiceActions").hidden = !uploadedResumeFile;
-  extractedResumeText = "";
-  if (!uploadedResumeFile) {
-    $("resumeUploadStatus").textContent = "";
+  const selectedFile = event.target.files[0];
+  if (!selectedFile) return;
+  if (!selectedFile.size || selectedFile.size > 10 * 1024 * 1024) {
+    showToast("Choose a non-empty resume smaller than 10 MB.");
+    event.target.value = "";
     return;
   }
-  $("resumeUploadStatus").textContent = "Extracting resume text...";
+  uploadedResumeFile = selectedFile;
+  const generation = workspaceGeneration;
+  const file = uploadedResumeFile;
+  $("resumeFileName").textContent = file.name;
+  $("resumeChoiceActions").hidden = true;
+  setResumeDownload(null);
+  extractedResumeText = "";
+  $("resumeUploadStatus").textContent = "Saving resume...";
+  try { await window.portal.saveResumeFile(file); }
+  catch (error) {
+    if (generation === workspaceGeneration && file === uploadedResumeFile) {
+      $("resumeUploadStatus").textContent = `Resume not saved: ${error.message} Select the file again to retry.`;
+      $("resumeFile").value = "";
+    }
+    return;
+  }
+  if (generation !== workspaceGeneration || file !== uploadedResumeFile) return;
+  setResumeDownload(file);
+  $("resumeUploadStatus").textContent = "Resume saved. Extracting resume text...";
   let text;
   try { text = await readResumeFile(file); } catch (error) {
     if (generation === workspaceGeneration && file === uploadedResumeFile) {
-      $("resumeUploadStatus").textContent = error.message;
-      $("resumeChoiceActions").hidden = true;
-      uploadedResumeFile = null;
+      $("resumeUploadStatus").textContent = `Resume saved. ${error.message}`;
+      $("resumeChoiceActions").hidden = false;
     }
     return;
   }
   if (generation !== workspaceGeneration || file !== uploadedResumeFile) return;
   extractedResumeText = text;
+  $("resumeChoiceActions").hidden = false;
   if (extractedResumeText) {
-    $("resumeUploadStatus").textContent = "Resume ready for autofill.";
+    $("resumeUploadStatus").textContent = "Resume saved. Ready for autofill.";
   } else {
-    $("resumeUploadStatus").textContent = "I could not extract clean text from this file. Try exporting the resume as PDF, DOCX, or TXT, or use manual fill.";
+    $("resumeUploadStatus").textContent = "Resume saved, but no readable text was found. Try exporting it as PDF, DOCX, or TXT for autofill.";
   }
 });
 $("autofillResumeBtn").addEventListener("click", autofillFromResume);
 $("addExperienceBtn").addEventListener("click", () => {
   renderExperiences([...readExperiences(), emptyExperience()]);
-  updatePreview();
   profileChanged();
 });
-$("downloadBtn").addEventListener("click", downloadHtml);
-$("printBtn").addEventListener("click", () => window.print());
-$("copyBtn").addEventListener("click", async () => {
-  const result = updatePreview();
-  await navigator.clipboard.writeText(result.text);
-  showToast("Resume copied");
-});
-
-$("resumeForm").addEventListener("input", () => {
+function onProfileInput() {
+  profileChanged();
   updateTotalExperienceDisplay();
-  updatePreview();
-  profileChanged();
-});
+}
+$("resumeForm").addEventListener("input", onProfileInput);
+$("resumeForm").addEventListener("change", onProfileInput);
 
 function loadWorkspace(profile = {}) {
   workspaceGeneration += 1;
@@ -1806,18 +1929,21 @@ function loadWorkspace(profile = {}) {
   jobRecords = new Map();
   loadingMoreJobs = false;
   currentJobsPage = 1;
+  selectedJobCompanies = [];
   fields.forEach((field) => {
     const element = $(field);
     if (element.type === "checkbox") element.checked = false;
     else element.value = "";
   });
   uploadedResumeFile = null;
+  setResumeDownload(null);
   extractedResumeText = "";
   $("resumeFile").value = "";
   $("resumeFileName").textContent = "PDF, Word, or text document";
   $("resumeUploadStatus").textContent = "";
   $("resumeChoiceActions").hidden = true;
   $("companyNameInput").value = "";
+  $("jobCompanySearch").value="";
   $("companyPreferenceError").hidden = true;
   $("findJobsBtn").disabled = false;
   $("findJobsBtn").querySelector("span").textContent = "Find jobs";
@@ -1829,7 +1955,6 @@ function loadWorkspace(profile = {}) {
   $("jobSort").value = profile.jobSort || "best";
   $("jobWorkMode").value = profile.jobWorkMode || "all";
   document.querySelector('[data-tab="profile"]').click();
-  updatePreview();
   updateTotalExperienceDisplay();
   renderJobSearchResults({ query: "Job opportunities", location: "", jobs: [], isReal: true });
 }
@@ -1839,11 +1964,14 @@ function loadJobLibrary(records) {
 }
 for (const field of ["jobView", "jobSort", "jobWorkMode"]) $(field).addEventListener("change", () => {
   currentJobsPage = 1;
-  if (currentJobSearch) { sortJobCards(currentJobSearch); updateJobPagination(currentJobSearch); }
+  if (currentJobSearch) { renderJobCompanyFilter(currentJobSearch); sortJobCards(currentJobSearch); updateJobPagination(currentJobSearch); }
   profileChanged();
 });
-window.resumeWorkspace = { load: loadWorkspace, read: readForm, restoreJobs: restoreJobSearch, loadLibrary: loadJobLibrary };
+$("jobCompanySearch").addEventListener("input",filterCompanyChoices);
+$("jobCompanyOptions").addEventListener("change",event=>{
+  if(event.target.matches('input[name="jobCompanyChoice"]'))selectJobCompany(event.target.value,event.target.checked);
+});
+window.resumeWorkspace = { load: loadWorkspace, read: readForm, render:profile=>buildResume({...profile,totalExperience:calculateTotalExperience(profile.experiences || [])}), renderPdf:renderResumePdf, restoreJobs: restoreJobSearch, loadLibrary: loadJobLibrary, restoreResume:restoreUploadedResume };
 renderExperiences([emptyExperience()]);
-updatePreview();
 updateTotalExperienceDisplay();
 renderIcons();
