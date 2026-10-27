@@ -104,6 +104,7 @@ test("tailoring sends the confirmed source key after saving the profile", async 
       assert.equal(body.expectedRevision,2);
       assert.equal(body.expectedResumeSourceKey,"b".repeat(64));
       assert.equal(body.resumeVersionId,"main");
+      assert.equal(body.technologyConfirmations,undefined);
       return {model:"fixture",changes:[],skills:"Testing",technologies:"React",omitted:0};
     }};
   vm.createContext(state);
@@ -112,6 +113,42 @@ test("tailoring sends the confirmed source key after saving the profile", async 
   assert.equal(context.profile.summary,savedProfile.summary);
   assert.equal(byId("tailorResumeForm").hidden,false);
   assert.equal(byId("tailorError").hidden,true);
+});
+test("Tailor resume starts generation directly without an intervening technology form",async()=>{
+  const fs=require("node:fs"),vm=require("node:vm"),code=fs.readFileSync(require.resolve("./portal.js"),"utf8"),elements=new Map();
+  let generated=0;
+  const state={activeCustomer:{id:"one",resumeVersionId:"main"},versionBusy:false,resumeVersions:[{id:"main",name:"Main resume"}],
+    structuredClone,AbortController,tailorContext:null,versionControls(){},tailorActionControls(){},errorAt(){},showToast(){},
+    byId:id=>{if(!elements.has(id))elements.set(id,{showModal(){this.open=true;}});return elements.get(id);},
+    async generateTailor(context){generated++;assert.equal(context.id,"one");assert.equal(context.job.title,job.title);}};
+  vm.createContext(state);
+  vm.runInContext(code.slice(code.indexOf("  async function startTailor("),code.indexOf('  byId("retryTailorResume").addEventListener')),state);
+  await state.startTailor(job);
+  assert.equal(generated,1);assert.equal(state.byId("tailorResumeDialog").open,true);
+});
+test("automatic tailoring adds relevant work-supported technologies without asking for new facts",async()=>{
+  const previous={model:process.env.OLLAMA_RESUME_MODEL,fetch:global.fetch};
+  const source={...profile,technologies:"React, JavaScript",experiences:[{...profile.experiences[0],details:"Built Java services and accessible React interfaces."}]};
+  let requests=0;
+  process.env.OLLAMA_RESUME_MODEL="fixture-model";
+  global.fetch=async(url,options)=>{
+    requests++;
+    const body=JSON.parse(options.body),data=JSON.parse(body.prompt.split("DATA:\n")[1]);
+    assert.ok(data.source.technologies.includes("Java"));assert.ok(!data.source.technologies.includes("Docker"));
+    assert.equal(data.automaticTechnologyPlacements.find(item=>item.technology==="Java").experienceIndex,0);
+    assert.deepEqual(data.confirmedTechnologyUses,[]);
+    return Response.json({response:JSON.stringify({summary:{text:source.summary,evidence:source.summary},experiences:[],skillOrder:[0],technologyOrder:[0,1,2]})});
+  };
+  try {
+    const draft=await tailorResume("http://localhost:11434",source,{...job,roleDetails:"Java, React and Docker.",postingTechnologies:[{name:"Java",strength:"required"},{name:"React"},{name:"Docker"}]});
+    assert.equal(requests,1);assert.equal(draft.technologies,"Java, React, JavaScript");
+    assert.deepEqual(draft.technologyConfirmations,[]);assert.equal(draft.technologyPlacements[0].technology,"Java");
+    assert.equal(reviewedProfile(source,{technologies:draft.technologies}).technologies,draft.technologies);
+    assert.equal(source.technologies,"React, JavaScript");
+  } finally {
+    global.fetch=previous.fetch;
+    if(previous.model===undefined)delete process.env.OLLAMA_RESUME_MODEL;else process.env.OLLAMA_RESUME_MODEL=previous.model;
+  }
 });
 test("configured Ollama models need no discovery request", async () => {
   const fetch=global.fetch;

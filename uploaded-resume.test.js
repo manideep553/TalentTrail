@@ -3,6 +3,7 @@ const fs=require("node:fs"),path=require("node:path");
 const {PDFDocument}=require("pdfkit");
 const {changesFor,updateUploadedPdf,readUploadedPdfSummary}=require("./uploaded-resume");
 const {fragmentedPdf,summaryLines}=require("./test-fixtures/fragmented-pdf.cjs");
+const {categorizedPdf,rows:skillRows}=require("./test-fixtures/categorized-pdf.cjs");
 const pdfText=require("./test-fixtures/pdf-text.cjs");
 const profile={fullName:"Jordan Lee",summary:"Frontend developer building accessible React applications.",skills:"Testing, Accessibility",technologies:"React, JavaScript",experiences:[{title:"Engineer",company:"Example",details:"Built React dashboards for customers."}]};
 function originalPdf({duplicate=false}={}) {
@@ -99,6 +100,13 @@ test("summary recovery refuses missing headings and repeated sections instead of
     await assert.rejects(updateUploadedPdf(original,source,{...source,summary:"Updated summary for this role."}),/identified safely/);
   }
 });
+test("automatic additions can expand a uniquely identifiable short technology list",async()=>{
+  const original=await fragmentedPdf({technologies:"JavaScript"}),source={...profile,technologies:"JavaScript"};
+  const bytes=await updateUploadedPdf(original,source,{...source,technologies:"React, JavaScript"});
+  assert.ok((await pdfText(bytes))[0].text.includes("React, JavaScript"));
+  // A short name inside another text object must not be used as the editable list.
+  await assert.rejects(updateUploadedPdf(await originalPdf(),source,{...source,technologies:"React, JavaScript"}),/clearly bounded Skills/);
+});
 test("confirmed technology additions reach the uploaded PDF's technology list and correct work entry",async()=>{
   const {reviewedProfile}=require("./resume-tailor");
   const approved=reviewedProfile(profile,{technologies:"React, JavaScript, Docker",
@@ -111,6 +119,39 @@ test("confirmed technology additions reach the uploaded PDF's technology list an
   assert.ok(text.includes("AWS Certified Developer - 2025"));
   assert.ok(!text.includes(profile.experiences[0].details));
   if(process.env.TEST_PDF_OUTPUT)fs.writeFileSync(path.join(process.env.TEST_PDF_OUTPUT,"technology-tailored.pdf"),bytes);
+});
+test("categorized PDF skills retain their original rows and merge missing technologies from both profile lists",async()=>{
+  const original=await categorizedPdf(),source={skills:"Java, JavaScript, TypeScript, ReactJS, Git Hub, JUnit",technologies:"Oracle Visual Builder, Vue.js, HTML, CSS"};
+  const updated={skills:"ReactJS, TypeScript, JavaScript, Java, Git Hub, JUnit",technologies:"Oracle Visual Builder, Oracle Cloud Infrastructure, React, Vue.js, HTML, CSS"};
+  const bytes=await updateUploadedPdf(original,source,updated),before=(await pdfText(original))[0],after=(await pdfText(bytes))[0];
+  assert.ok(after.text.includes("Additional: Oracle Visual Builder, Oracle Cloud Infrastructure, HTML, CSS"));
+  assert.ok(!after.text.includes("Additional: React"));
+  for(const value of [...skillRows.flat(),"EXPERIENCE","Engineer at Example | 2020 - 2023","Example University - Bachelor of Engineering"]) {
+    const previous=before.items.find(item=>item.str===value),next=after.items.find(item=>item.str===value);
+    assert.ok(previous && next,value);
+    previous.transform.forEach((number,index)=>assert.ok(Math.abs(next.transform[index]-number)<0.01,value));
+  }
+  if(process.env.TEST_PDF_OUTPUT) {
+    fs.writeFileSync(path.join(process.env.TEST_PDF_OUTPUT,"categorized-original.pdf"),original);
+    fs.writeFileSync(path.join(process.env.TEST_PDF_OUTPUT,"categorized-tailored.pdf"),bytes);
+  }
+});
+test("categorized lists already containing every requested skill keep their category order and exact original bytes",async()=>{
+  const original=await categorizedPdf(),source={technologies:"JavaScript, ReactJS, Vue.js, Git Hub, TypeScript"};
+  const updated={technologies:"TypeScript, GitHub, React, Vue, JavaScript"};
+  assert.deepEqual(await updateUploadedPdf(original,source,updated),original);
+});
+test("a missing profile technology field can add supported terms to an existing PDF skills section",async()=>{
+  const bytes=await updateUploadedPdf(await categorizedPdf(),{technologies:""},{technologies:"Docker, JavaScript"});
+  assert.ok((await pdfText(bytes))[0].text.includes("Additional: Docker"));
+});
+test("categorized skill additions reject ambiguous sections, occupied gaps and excessive text",async()=>{
+  const source={technologies:"Oracle Visual Builder"},updated={technologies:"Oracle Visual Builder, Docker"};
+  for(const options of [{heading:false},{duplicate:true}])await assert.rejects(updateUploadedPdf(await categorizedPdf(options),source,updated),/clearly bounded Skills/);
+  await assert.rejects(updateUploadedPdf(await categorizedPdf({occupied:true}),source,updated),/space.*occupied/);
+  await assert.rejects(updateUploadedPdf(await categorizedPdf({crowded:true}),source,updated),/space|fit/);
+  const tooMany={technologies:Array.from({length:100},(_,index)=>`Very long supported technology ${index}`).join(", ")};
+  await assert.rejects(updateUploadedPdf(await categorizedPdf(),source,tooMany),/does not fit/);
 });
 test("uploaded PDF tailoring is private, saves the edited file per version and preserves the original",async()=>{
   const os=require("node:os"),{Readable}=require("node:stream"),{createAccounts}=require("./accounts");
@@ -162,5 +203,23 @@ test("uploaded PDF tailoring is private, saves the edited file per version and p
     await call(base+"/resume-versions/default","PUT",{activate:true,expectedRevision:saved.data.customer.revision},owner.cookie);
     await call(filePath,"PUT",await originalPdf({duplicate:true}),owner.cookie,headers);
     assert.equal((await call(url,"POST",body,owner.cookie)).status,409);
+    customer=(await call(base,"GET",{},owner.cookie)).data.customer;
+    const categorizedProfile={...profile,technologies:"Oracle Visual Builder, Vue.js",experiences:[{...profile.experiences[0],details:"Built React dashboards using Docker."}]};
+    customer=(await call(base,"PUT",{profile:categorizedProfile,expectedRevision:customer.revision},owner.cookie)).data.customer;
+    const grouped=await categorizedPdf();
+    await call(filePath,"PUT",grouped,owner.cookie,headers);
+    customer=(await call(base,"GET",{},owner.cookie)).data.customer;
+    const groupedBody={name:"Categorized skills",expectedRevision:customer.revision,expectedResumeSourceKey:customer.resumeSourceKey,expectedResumeFileKey:customer.uploadedResume.key,
+      tailoring:{technologies:"Vue.js, Oracle Visual Builder, Docker"}};
+    assert.equal((await call(url,"POST",groupedBody,other.cookie)).status,404);
+    assert.equal((await call(url,"POST",{...groupedBody,tailoring:{technologies:"Vue.js, Oracle Visual Builder, Kubernetes"}},owner.cookie)).status,400);
+    const groupedDraft=await call(url,"POST",groupedBody,owner.cookie);
+    assert.equal(groupedDraft.status,200);
+    assert.ok((await pdfText(groupedDraft.bytes))[0].text.includes("Additional: Oracle Visual Builder, Docker"));
+    const groupedSaved=await call(base+"/resume-versions","POST",groupedBody,owner.cookie);
+    assert.equal(groupedSaved.status,201);
+    const groupedExport=await call(base+`/resume-versions/${groupedSaved.data.customer.resumeVersionId}/pdf`,"GET",{},owner.cookie);
+    assert.ok((await pdfText(groupedExport.bytes))[0].text.includes("Additional: Oracle Visual Builder, Docker"));
+    assert.deepEqual(Buffer.from((await call(filePath,"GET",{},owner.cookie)).data.file.data,"base64"),grouped);
   } finally {accounts.close();fs.rmSync(directory,{recursive:true,force:true});}
 });

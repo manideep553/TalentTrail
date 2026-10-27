@@ -8,6 +8,9 @@ test("workspace has no bottom resume preview and retains dialog viewing and PDF 
   for(const id of ["copyBtn","downloadBtn","printBtn"])assert.ok(!html.includes(`id="${id}"`));
   assert.ok(!app.includes('$("resumePreview")'));
   for(const id of ["jobBoard","resumeViewerDialog","viewTailoredResume","downloadTailoredResume"])assert.ok(html.includes(`id="${id}"`));
+  for(const id of ["tailorTechnologyForm","editTailorTechnologies","tailorReorder"])assert.ok(!html.includes(`id="${id}"`));
+  assert.ok(!source.includes("Where did you use"));
+  assert.ok(!source.includes("What did you do with"));
 });
 function harness() {
   const elements=new Map(),events=[];
@@ -37,7 +40,6 @@ function draftHarness() {
   byId("tailor-text-0").value="My edited tailored summary";
   byId("tailor-text-1").value="Unchecked rewritten work";
   byId("tailorVersionName").value="Frontend - Acme";
-  byId("tailorReorder").checked=true;
   return {...result,checks};
 }
 test("resume viewer shows the saved selected version and clears private content when closed",async()=>{
@@ -88,8 +90,7 @@ test("draft preview uses current edits and checked suggestions without saving a 
   assert.equal(snapshot.profile.experiences[0].details,"Original work");
   assert.equal(snapshot.profile.technologies,"React, JavaScript");
   assert.equal(state.tailorContext.profile.summary,"Original summary");
-  byId("tailorReorder").checked=false;
-  assert.equal(state.tailoredResumeSnapshot().profile.technologies,"JavaScript, React");
+  assert.equal(snapshot.profile.skills,"Accessibility, Testing");
   state.activeCustomer.resumeVersionId="different";
   assert.throws(()=>state.tailoredResumeSnapshot(),/Selected resume changed/);
 });
@@ -133,13 +134,12 @@ test("uploaded PDF previews render the real document and reuse its bytes for dow
   await state.downloadTailoredResume(state.resumeViewerContext);
   assert.equal(reads,1);assert.ok(events.includes("download"));
 });
-test("confirmed technologies survive preview, export and an unchecked skills-priority option",()=>{
+test("automatically prioritized technologies survive preview and export without an extra checkbox",()=>{
   const {state,byId}=draftHarness();
   state.tailorContext.draft.technologyConfirmations=[{technology:"Docker",experienceIndex:0,evidence:"Built Docker images for production applications.",confirmed:true}];
   state.tailorContext.draft.technologies="Docker, JavaScript, React";
-  byId("tailorReorder").checked=false;
   const snapshot=state.tailoredResumeSnapshot();
-  assert.equal(snapshot.profile.technologies,"JavaScript, React, Docker");
+  assert.equal(snapshot.profile.technologies,"Docker, JavaScript, React");
   assert.equal(snapshot.tailoring.technologyConfirmations[0].experienceIndex,0);
   assert.equal(state.tailorContext.profile.technologies,"JavaScript, React");
 });

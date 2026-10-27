@@ -43,13 +43,14 @@
     const normalized=String(value || "").toLowerCase().replace(/[^a-z0-9+#]/g,"");
     return aliases[normalized] || normalized;
   }
-  function mentions(text,name) {
+  function pattern(name) {
     const known=catalog.find(([label])=>key(label)===key(name));
     const shortNames={javascript:"Java\\s*Script|JS",typescript:"Type\\s*Script|TS",postgresql:"PostgreSQL|Postgres",go:"Go|Golang"};
     const source=shortNames[key(name)] || (known ? known[1] : String(name || "").replace(/[.*+?^${}()|[\]\\]/g,"\\$&").replace(/\s+/g,"\\s+"));
-    return Boolean(source) && new RegExp(`(^|[^a-z0-9])(?:${source})(?=$|[^a-z0-9])`,"i").test(String(text || ""));
+    return source ? `(^|[^a-z0-9])(?:${source})(?=$|[^a-z0-9])` : "";
   }
-  const api = {terms, detect, key, mentions};
+  function mentions(text,name) {const source=pattern(name);return Boolean(source) && new RegExp(source,"i").test(String(text || ""));}
+  const api = {terms, detect, key, mentions, pattern};
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.technologyInput = api;
 })(typeof window === "undefined" ? globalThis : window);

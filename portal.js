@@ -626,11 +626,7 @@
     tailorContext = null;
     byId("tailorResumeForm").reset();
     byId("tailorChanges").replaceChildren();
-    byId("tailorTechnologyForm").reset();
-    byId("tailorTechnologyForm").hidden=true;
-    byId("tailorTechnologyList").replaceChildren();
     byId("tailorTechnologyPlacements").replaceChildren();
-    byId("editTailorTechnologies").hidden=true;
     byId("tailorSkills").textContent = "";
     byId("tailorModel").textContent = "";
     byId("tailorLlamaAttribution").hidden = true;
@@ -642,65 +638,9 @@
   byId("tailorResumeDialog").addEventListener("cancel", event => {
     if (tailorContext?.saving || tailorContext?.exporting) event.preventDefault();
   });
-  function renderTechnologyReview(context) {
-    const items=window.resumeTechnologies.review(context.profile,context.job);
-    context.technologyReview=items;
-    byId("tailorTechnologyCoverage").textContent=items.length ? `${items.filter(item=>item.listed || item.work.length).length} of ${items.length} posting technologies found in your resume` : "No technologies identified in this posting.";
-    byId("tailorTechnologyList").innerHTML=items.map((item,index)=>{
-      const existing=item.work[0],checked=!item.listed && !!existing;
-      const state=existing ? "Shown in work history" : item.listed ? "Listed; no work example" : item.mentioned ? "Mentioned; confirm usage" : "Not in your resume";
-      const options=(context.profile.experiences || []).map((role,i)=>`<option value="${i}" ${existing?.experienceIndex===i ? "selected" : ""}>${safe([role.title,role.company].filter(Boolean).join(" at ") || `Work entry ${i+1}`)}</option>`).join("");
-      return `<section class="tailor-tech-row"><div class="tailor-tech-heading"><h4>${safe(item.name)}</h4><span class="tailor-tech-state ${existing || item.listed ? "is-found" : ""}">${state}</span></div>
-        <label class="checkbox-label"><input type="checkbox" data-tailor-technology="${index}" ${checked ? "checked" : ""}>${item.listed ? `Add a ${safe(item.name)} work example` : `Include ${safe(item.name)}`}</label>
-        <fieldset id="tailor-technology-fields-${index}" class="tailor-tech-fields" ${checked ? "" : "hidden disabled"}><legend class="sr-only">${safe(item.name)} usage</legend>
-          <label for="tailor-technology-role-${index}">Where did you use ${safe(item.name)}?</label><select id="tailor-technology-role-${index}" required><option value="" ${!existing ? "selected" : ""}>Choose placement</option><option value="skills">Skills only (outside work)</option>${options}</select>
-          <label for="tailor-technology-evidence-${index}">What did you do with ${safe(item.name)}?</label><textarea id="tailor-technology-evidence-${index}" rows="3" maxlength="1000" required placeholder="Describe your actual task using ${safe(item.name)}">${safe(existing?.evidence || "")}</textarea>
-        </fieldset></section>`;
-    }).join("");
-    byId("tailorTechnologyForm").hidden=false;
-    byId("tailorResumeForm").hidden=true;
-    byId("tailorStatus").textContent="Review technology fit";
-    renderIcons();
-  }
-  byId("tailorTechnologyList").addEventListener("change",event=>{
-    const input=event.target.closest("[data-tailor-technology]");
-    if(!input)return;
-    const fields=byId(`tailor-technology-fields-${input.dataset.tailorTechnology}`);
-    fields.hidden=!input.checked;fields.disabled=!input.checked;
-  });
-  byId("tailorTechnologyForm").addEventListener("submit",async event=>{
-    event.preventDefault();
-    const context=tailorContext;
-    if(!context || context.generating || context.saving || context.exporting)return;
-    errorAt("tailorTechnologyError");
-    try {
-      const uses=context.technologyReview.flatMap((item,index)=>{
-        if(!byId("tailorTechnologyList").querySelector(`[data-tailor-technology="${index}"]`).checked)return [];
-        const role=byId(`tailor-technology-role-${index}`).value;
-        if(!role)throw new Error(`Choose where you used ${item.name}.`);
-        return [{technology:item.name,experienceIndex:role==="skills" ? null : Number(role),evidence:byId(`tailor-technology-evidence-${index}`).value.trim(),confirmed:true}];
-      });
-      context.technologyConfirmations=window.resumeTechnologies.confirmUses(context.profile,uses,context.job);
-      await generateTailor(context);
-    } catch(error) {errorAt("tailorTechnologyError",error.message);}
-  });
-  byId("editTailorTechnologies").addEventListener("click",()=>{
-    const context=tailorContext;
-    if(!context || context.generating || context.saving || context.exporting)return;
-    context.draft=null;
-    byId("tailorTechnologyForm").hidden=false;
-    byId("tailorResumeForm").hidden=true;
-    byId("retryTailorResume").hidden=true;
-    byId("editTailorTechnologies").hidden=true;
-    byId("tailorStatus").textContent="Review technology fit";
-    byId("tailorModel").textContent="";
-    errorAt("tailorError");
-  });
   async function generateTailor(context) {
     if(context.generating)return;
     context.generating=true;
-    byId("tailorTechnologyForm").hidden=true;
-    byId("editTailorTechnologies").hidden=true;
     byId("tailorResumeForm").hidden = true;
     byId("retryTailorResume").hidden = true;
     byId("tailorStatus").textContent = "Preparing your draft with local AI...";
@@ -716,20 +656,18 @@
       if(/\.pdf$/i.test(context.uploadedResume?.name || ""))byId("tailorSource").textContent=`Based on ${context.uploadedResume.name}`;
       const draft = await api("/api/resume-tailor", {method:"POST", signal:context.controller.signal, body:JSON.stringify({
         customerId:context.id, resumeVersionId:activeCustomer.resumeVersionId, expectedRevision:saveState.revision,
-        expectedResumeSourceKey:activeCustomer.resumeSourceKey,expectedResumeFileKey:activeCustomer.uploadedResume?.key || "", job:context.job,technologyConfirmations:context.technologyConfirmations || []
+        expectedResumeSourceKey:activeCustomer.resumeSourceKey,expectedResumeFileKey:activeCustomer.uploadedResume?.key || "", job:context.job
       })});
       if (tailorContext !== context || activeCustomer?.id !== context.id) return;
       context.draft = draft;
-      byId("editTailorTechnologies").hidden=false;
-      const uses=draft.technologyConfirmations || [];
-      byId("tailorTechnologyPlacements").hidden=!uses.length;
-      byId("tailorTechnologyPlacements").innerHTML=uses.length ? `<h3>Confirmed technology placement</h3><ul>${uses.map(use=>`<li><strong>${safe(use.technology)}</strong><span>${safe(use.experienceIndex===null ? "Skills only" : [context.profile.experiences[use.experienceIndex].title,context.profile.experiences[use.experienceIndex].company].filter(Boolean).join(" at "))}</span></li>`).join("")}</ul>` : "";
+      const placements=draft.technologyPlacements || [];
+      byId("tailorTechnologyPlacements").hidden=!placements.length;
+      byId("tailorTechnologyPlacements").innerHTML=placements.length ? `<h3>Skill focus</h3><ul>${placements.map(item=>`<li><strong>${safe(item.technology)}</strong><span>${safe(item.section==="experience" ? [context.profile.experiences[item.experienceIndex]?.title,context.profile.experiences[item.experienceIndex]?.company].filter(Boolean).join(" at ") : item.section==="summary" ? "Professional summary" : "Technologies")}</span></li>`).join("")}</ul>` : "";
       byId("tailorStatus").textContent = draft.cached ? "Saved AI draft ready for review" : "Draft ready for review";
       byId("tailorModel").textContent = `Model: ${draft.model}`;
       byId("tailorLlamaAttribution").hidden = !/llama3\.1/i.test(draft.model);
       byId("tailorChanges").innerHTML = draft.changes.length ? draft.changes.map((change,index) => `<section class="tailor-change"><label class="checkbox-label"><input type="checkbox" data-tailor-include="${index}" checked>${safe(change.label)}</label><label class="tailor-edit-label" for="tailor-text-${index}">Suggested wording</label><textarea id="tailor-text-${index}" rows="5" maxlength="${change.field === 'summary' ? 1800 : 4000}">${safe(change.text)}</textarea><details><summary>Original wording and source evidence</summary><p class="tailor-original">${safe(change.original || "No summary saved.")}</p><blockquote>${safe(change.evidence)}</blockquote></details></section>`).join("") : '<p class="muted">No supported wording changes were suggested. You can still save the prioritized skills as a new version.</p>';
       byId("tailorSkills").textContent = [draft.skills, draft.technologies].filter(Boolean).join(" | ");
-      byId("tailorReorder").checked = true;
       byId("tailorOmitted").hidden = !draft.omitted;
       byId("tailorOmitted").textContent = `${draft.omitted} suggestion(s) were omitted because their source evidence could not be verified.`;
       byId("tailorResumeForm").hidden = false;
@@ -739,7 +677,6 @@
       byId("tailorStatus").textContent = "Draft not ready";
       errorAt("tailorError", error.message);
       byId("retryTailorResume").hidden = error.status === 409;
-      byId("editTailorTechnologies").hidden=false;
     } finally {context.generating=false;}
   }
   async function startTailor(job) {
@@ -755,19 +692,12 @@
     let name = base, suffix = 2;
     while (resumeVersions.some(item=>item.name.toLowerCase() === name.toLowerCase())) name = `${base} (${suffix++})`;
     byId("tailorVersionName").value = name;
-    byId("tailorTechnologyForm").hidden=true;
     byId("tailorResumeForm").hidden=true;
-    byId("editTailorTechnologies").hidden=true;
     byId("retryTailorResume").hidden=true;
-    byId("tailorStatus").textContent="Checking technology fit...";
-    errorAt("tailorError");errorAt("tailorTechnologyError");
+    byId("tailorStatus").textContent="Preparing your draft with local AI...";
+    errorAt("tailorError");
     byId("tailorResumeDialog").showModal();
-    try {
-      await window.portal.saveProfile(window.resumeWorkspace.read());
-      if(tailorContext!==context || activeCustomer?.id!==context.id)return;
-      context.profile=structuredClone(activeCustomer.profile);
-      renderTechnologyReview(context);
-    } catch(error) {if(tailorContext===context)errorAt("tailorError",error.message);}
+    await generateTailor(context);
   }
   byId("retryTailorResume").addEventListener("click", () => {
     if (tailorContext) generateTailor(tailorContext);
@@ -785,7 +715,7 @@
       tailoring.technologyConfirmations=uses;
       tailoring.technologies=window.resumeTechnologies.augment(context.profile,uses).technologies;
     }
-    if (byId("tailorReorder").checked) Object.assign(tailoring, {skills:context.draft.skills, technologies:context.draft.technologies});
+    Object.assign(tailoring, {skills:context.draft.skills, technologies:context.draft.technologies});
     return tailoring;
   }
   function tailoredResumeSnapshot() {

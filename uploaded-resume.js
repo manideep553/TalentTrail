@@ -1,5 +1,6 @@
 const {spawn}=require("node:child_process");
 const path=require("node:path"),fs=require("node:fs");
+const technology=require("./technology-input");
 
 const fail=message=>Object.assign(new Error(message),{status:422});
 let pending=0,tail=Promise.resolve();
@@ -8,8 +9,14 @@ function changesFor(source,profile) {
   const add=(label,before,after)=>{
     before=String(before || "").trim();after=String(after || "").trim();
     if(before===after)return;
-    if(!before || !after)throw fail(`${label} cannot be added or removed safely in the uploaded PDF. Keep its original wording or upload an editable resume.`);
-    changes.push({label,before,after});
+    const skillList=label==="Skills" || label==="Technologies";
+    if(!after || (!before && !skillList))throw fail(`${label} cannot be added or removed safely in the uploaded PDF. Keep its original wording or upload an editable resume.`);
+    const change={label,before,after};
+    if(skillList) {
+      change.terms=technology.terms(after).map(text=>({text,key:technology.key(text),pattern:technology.pattern(text)}));
+      if(!change.terms.length || change.terms.length>128 || change.terms.some(item=>item.text.length>100))throw fail("Choose up to 128 concise skills when updating the PDF.");
+    }
+    changes.push(change);
   };
   for(const [key,label] of [["summary","Summary"],["skills","Skills"],["technologies","Technologies"]])add(label,source[key],profile[key]);
   (source.experiences || []).forEach((item,index)=>{

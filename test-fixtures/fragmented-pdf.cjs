@@ -1,6 +1,6 @@
 const {PDFDocument}=require("pdfkit");
 const summaryLines=["Frontend developer building accessible React", "applications and testing reusable components."];
-function fragmentedPdf({heading=true,duplicateHeading=false,sidebar=false,experienceDetails="Built React dashboards for customers."}={}) {
+function fragmentedPdf({heading=true,duplicateHeading=false,sidebar=false,technologies="React, JavaScript",experienceDetails="Built React dashboards for customers."}={}) {
   return new Promise((resolve,reject)=>{
     const doc=new PDFDocument({size:"A4",margin:48}),chunks=[];
     doc.on("data",chunk=>chunks.push(chunk));doc.on("end",()=>resolve(Buffer.concat(chunks)));doc.on("error",reject);
@@ -24,7 +24,7 @@ function fragmentedPdf({heading=true,duplicateHeading=false,sidebar=false,experi
     doc.font("Helvetica-Bold").fontSize(12).text("EXPERIENCE",48,205);
     doc.font("Helvetica").fontSize(10).text("Engineer at Example | 2020 - 2023",48,230);
     fragments(experienceDetails,48,255);
-    doc.font("Helvetica").fontSize(10).text("Testing, Accessibility",48,310).text("React, JavaScript",48,335);
+    doc.font("Helvetica").fontSize(10).text("Testing, Accessibility",48,310).text(technologies,48,335);
     doc.font("Helvetica-Bold").fontSize(12).text("EDUCATION AND CERTIFICATIONS",48,400);
     doc.font("Helvetica").fontSize(10).text("Example University - Bachelor of Engineering",48,425);
     if(duplicateHeading) {

@@ -69,20 +69,20 @@ to be uploaded once more because the browser previously held them only in memory
 
 ## Role-specific resume drafts
 
-Use the file-and-pen **Tailor resume** action on a job posting. First review its
-technologies against the selected resume. The review distinguishes listed
-technologies, demonstrated work examples, and missing or unconfirmed items.
-Technologies already demonstrated in work history can be included using their
-existing evidence. For other additions, confirm actual usage, choose the specific
-work entry (or **Skills only** for use outside employment), and describe the task
-you performed. Unselected gaps are not added.
+Use the file-and-pen **Tailor resume** action on a job posting to generate a draft
+directly. No per-skill selection, placement form or example entry is required.
+The backend automatically compares the posting with the selected resume, recovers
+relevant technologies from existing work, summary and skill evidence, and
+prioritizes required technologies before other supported matches. The draft shows
+a compact, read-only skill focus and includes the prioritized technology list.
 
-Choose **Generate draft**. The backend validates the confirmations and asks local
-Ollama to incorporate relevant examples into the selected role's bullets, update
-the technology list, improve the summary and prioritize skills. An existing skill
-alone never authorizes inventing employment experience. Work examples cannot be
-silently moved to another employer; skills-only confirmations cannot become work
-history. Use **Review technologies** to change the placement plan and regenerate.
+Local Ollama chooses suitable wording and sections for supported skills: relevant
+work examples stay with the same employer, important demonstrated skills may be
+highlighted in the summary, and skills-only evidence stays out of invented work
+history. Technologies found only in the posting are not added. Learning, negated
+usage and familiarity are not automatically upgraded into demonstrated experience.
+The save and PDF-export endpoints independently validate new technology additions
+against the original profile and, when applicable, its uploaded PDF summary.
 Review/edit the suggestions and deselect unwanted wording changes. The draft
 dialog offers **View resume** and **Download PDF** before saving; both use the
 current edits and checked suggestions without creating a version or rerunning AI.
@@ -102,6 +102,13 @@ than relying on a paraphrased profile field. Matching reconstructs text by its
 page position, including PDFs exported as separate letter objects, and preserves
 the effective font size of scaled text. The review shows that original PDF wording.
 Duplicate sections or unclear boundaries are not guessed.
+If a profile's flat skill list does not occur as one text block, the PDF editor
+can use a single bounded Skills/Technical Skills section instead. It preserves
+the original categories and their order, recognizes aliases such as React/ReactJS
+and Git Hub/GitHub, and adds only missing terms in an empty area below the rows.
+Changes to both profile skill lists share one deduplicated addition. It will not
+overwrite existing text or graphics or shrink the original skill groups to fit.
+If all requested skills already appear, the categorized section stays unchanged.
 
 PDF updates require uniquely identifiable text, no overlapping edits and enough
 space for the replacement. Rewritten sections use embedded Noto Sans and can be
@@ -128,9 +135,9 @@ with automatic page breaks. Resume
 previews appear only in the dialog, not below the job results.
 
 Titles, employers, employment dates and contact details are not changed by this
-flow. New technologies require confirmed usage; unrelated new skills are rejected.
+flow. New technologies require existing resume evidence; unrelated new skills are rejected.
 Unsupported source quotes, technology placements and numeric claims are omitted.
-Confirmed examples are self-reported facts, not independently verified work.
+Resume examples are self-reported facts, not independently verified work.
 These checks do not establish semantic accuracy: a person must still
 review the wording. Draft generation does not submit an application or upload a
 resume to an employer. A posting description and existing summary or work details

@@ -58,9 +58,9 @@ test("review, export and save accept confirmed additions but reject unsupported 
   assert.ok(result.technologies.includes("Docker"));
   assert.equal(result.experiences[1].company,"Two");
   assert.throws(()=>reviewedProfile(profile,{...input,technologyConfirmations:[]}),{status:400});
-  assert.throws(()=>reviewedProfile(profile,{...input,experienceDetails:["Built React and Docker applications.",profile.experiences[1].details]}),/Confirm where you used Docker/);
-  assert.throws(()=>reviewedProfile(profile,{...input,technologyConfirmations:[{...use,experienceIndex:null}]}),/Confirm where you used Docker/);
-  assert.throws(()=>reviewedProfile(profile,{summary:"Kubernetes expert."}),/Confirm where you used Kubernetes/);
+  assert.throws(()=>reviewedProfile(profile,{...input,experienceDetails:["Built React and Docker applications.",profile.experiences[1].details]}),/adds Docker without supporting/);
+  assert.throws(()=>reviewedProfile(profile,{...input,technologyConfirmations:[{...use,experienceIndex:null}]}),/adds Docker without supporting/);
+  assert.throws(()=>reviewedProfile(profile,{summary:"Kubernetes expert."}),/adds Kubernetes without supporting/);
   assert.deepEqual(reviewedProfile({summary:"A summary"},{experienceDetails:[]}).experiences,[]);
 });
 test("AI receives the placement plan as facts and changed confirmations invalidate its cache",()=>{
@@ -73,4 +73,41 @@ test("AI receives the placement plan as facts and changed confirmations invalida
   const key=draftKey(customer,job,"http://localhost:11434",[use]);
   assert.notEqual(key,draftKey(customer,job,"http://localhost:11434",[]));
   assert.notEqual(key,draftKey(customer,job,"http://localhost:11434",[{...use,experienceIndex:null}]));
+});
+test("automatic placement includes supported skills, prioritizes required ones and never imports posting-only gaps",()=>{
+  const source={...profile,summary:"Built TypeScript applications. Learning Kubernetes.",skills:"Testing, PostgreSQL"};
+  const posting={roleDetails:"React, TypeScript, Java, Docker, PostgreSQL and Kubernetes.",postingTechnologies:[{name:"Java",strength:"required"},{name:"React"},{name:"TypeScript"},{name:"Docker"},{name:"PostgreSQL"},{name:"Kubernetes"}]};
+  const before=structuredClone(source),placements=plan.automaticPlacements(source,posting);
+  assert.equal(placements[0].technology,"Java");
+  assert.equal(placements.find(item=>item.technology==="Java").experienceIndex,1);
+  assert.equal(placements.find(item=>item.technology==="React").experienceIndex,0);
+  assert.equal(placements.find(item=>item.technology==="TypeScript").section,"summary");
+  assert.equal(placements.find(item=>item.technology==="PostgreSQL").section,"technologies");
+  assert.ok(!placements.some(item=>["Docker","Kubernetes"].includes(item.technology)));
+  const augmented=plan.augment(source,placements);
+  assert.ok(augmented.technologies.includes("Java"));assert.ok(augmented.technologies.includes("TypeScript"));
+  assert.deepEqual(augmented.experiences,source.experiences);assert.deepEqual(source,before);
+  assert.equal(plan.prioritize("JavaScript, ReactJS, Java",placements),"Java, ReactJS, JavaScript");
+});
+test("automatic additions save without confirmations but cannot turn skills-only evidence into employer-specific work",()=>{
+  const source={...profile,summary:"Built TypeScript and RabbitMQ applications."};
+  const added="ReactJS, JavaScript, Java, TypeScript, RabbitMQ";
+  assert.equal(reviewedProfile(source,{technologies:added}).technologies,added);
+  assert.throws(()=>reviewedProfile(source,{technologies:added,experienceDetails:["Built TypeScript and RabbitMQ interfaces.",source.experiences[1].details]}),/without supporting resume evidence/);
+  assert.throws(()=>reviewedProfile(source,{technologies:added+", Docker"}),/supported by your resume/);
+  for(const details of ["Never used Docker in production.","Learning Docker through tutorials.","Built services without Docker."]) {
+    const negative={summary:details,technologies:"React"};
+    assert.equal(plan.automaticPlacements(negative,job).some(item=>item.technology==="Docker"),false);
+    assert.throws(()=>reviewedProfile(negative,{technologies:"React, Docker"}),{status:400});
+    assert.throws(()=>reviewedProfile(negative,{summary:"Built production Docker services."}),{status:400});
+  }
+});
+test("PDF summary evidence can supply omitted profile skills without manual confirmation",()=>{
+  const pdfSummary="Frontend developer building React and TypeScript applications.";
+  const source={summary:"A shortened saved summary.",technologies:"JavaScript",experiences:[]};
+  const placements=plan.automaticPlacements(source,{roleDetails:"Build React and TypeScript applications."},{pdfSummary});
+  assert.equal(placements.length,2);assert.ok(placements.every(item=>item.section==="summary"));
+  const input={summary:"Built React and TypeScript applications.",technologies:"React, TypeScript, JavaScript"};
+  assert.equal(reviewedProfile(source,input,{pdfSummary}).technologies,input.technologies);
+  assert.throws(()=>reviewedProfile(source,input),{status:400});
 });

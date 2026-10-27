@@ -364,19 +364,12 @@
       <p id="tailorLlamaAttribution" class="muted" hidden>Built with Llama. <a href="https://github.com/meta-llama/llama-models/blob/main/models/llama3_1/LICENSE" target="_blank" rel="noopener noreferrer">Llama 3.1 license</a></p>
       <p id="tailorError" class="form-error" role="alert" hidden></p>
       <button id="retryTailorResume" type="button" class="secondary" hidden><i data-lucide="refresh-cw"></i><span>Try again</span></button>
-      <button id="editTailorTechnologies" type="button" class="plain-button" hidden><i data-lucide="pencil"></i><span>Review technologies</span></button>
-      <form id="tailorTechnologyForm" class="auth-form" hidden>
-        <div class="tailor-tech-summary"><h3>Technology fit</h3><p id="tailorTechnologyCoverage" class="muted"></p></div>
-        <div id="tailorTechnologyList" class="tailor-technology-list"></div>
-        <p id="tailorTechnologyError" class="form-error" role="alert" hidden></p>
-        <div class="tailor-footer"><span class="muted">Only include technologies you have used.</span><div class="tailor-actions"><button id="generateTailoredResume" class="primary" type="submit"><i data-lucide="sparkles"></i><span>Generate draft</span></button></div></div>
-      </form>
       <form id="tailorResumeForm" class="auth-form" hidden>
         <label>New version name<input id="tailorVersionName" required maxlength="60" autocomplete="off"></label>
         <p class="muted">Review every suggestion for accuracy before saving.</p>
         <div id="tailorTechnologyPlacements" class="tailor-tech-placements" hidden></div>
         <div id="tailorChanges" class="tailor-changes"></div>
-        <label class="checkbox-label"><input id="tailorReorder" type="checkbox" checked>Prioritize relevant skills</label>
+        <h3 class="tailor-skills-heading">Prioritized skills</h3>
         <p id="tailorSkills" class="tailor-skills"></p>
         <p id="tailorOmitted" class="muted" hidden></p>
         <div class="tailor-footer">

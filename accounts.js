@@ -9,7 +9,7 @@ const { effectiveYears } = require("./experience-options");
 const { postingKey, cleanJob, companySelection, statuses: applicationStatuses } = require("./job-library");
 const { reviewedProfile, resumeSourceKey } = require("./resume-tailor");
 const { resumePdf, resumeFilename } = require("./resume-export");
-const { updateUploadedPdf } = require("./uploaded-resume");
+const { updateUploadedPdf, readUploadedPdfSummary } = require("./uploaded-resume");
 const { catalogDemand } = require("./catalog-demand");
 const { promisify } = require("node:util");
 const fs = require("node:fs");
@@ -581,7 +581,8 @@ function createAccounts({ directory, sendJson, readJsonBody, cancelCustomerBilli
           checkSource(current);
           if(useUploadedPdf && body.expectedResumeFileKey!==fileMeta.key)fail(409,"The uploaded resume changed. Close this draft and generate a new one.");
           sourceProfile=JSON.parse(current.profile);
-          profile=cleanProfile(reviewedProfile(sourceProfile,body.tailoring));
+          const pdfSummary=useUploadedPdf ? await readUploadedPdfSummary(Buffer.from(sourceFile.content)) : null;
+          profile=cleanProfile(reviewedProfile(sourceProfile,body.tailoring,{pdfSummary}));
           name=versionName(body.name || "Tailored resume");
         }
         const bytes=useUploadedPdf ? (isDraft ? await updateUploadedPdf(Buffer.from(sourceFile.content),sourceProfile,profile) : Buffer.from(sourceFile.content)) : await resumePdf(profile,name);
@@ -620,10 +621,14 @@ function createAccounts({ directory, sendJson, readJsonBody, cancelCustomerBilli
           let tailoredProfile,tailoredPdf;
           if(body.tailoring!==undefined) {
             const source=JSON.parse(current.profile),fileMeta=resumeFileMetadata(customer.id,current.resume_version_id);
-            tailoredProfile=cleanProfile(reviewedProfile(source,body.tailoring));
+            let file,pdfSummary;
             if(/\.pdf$/i.test(fileMeta?.name || "")) {
               if(body.expectedResumeFileKey!==fileMeta.key)fail(409,"The uploaded resume changed. Close this draft and generate a new one.");
-              const file=db.prepare("SELECT content FROM resume_files WHERE customer_id=? AND version_id=?").get(customer.id,current.resume_version_id);
+              file=db.prepare("SELECT content FROM resume_files WHERE customer_id=? AND version_id=?").get(customer.id,current.resume_version_id);
+              pdfSummary=await readUploadedPdfSummary(Buffer.from(file.content));
+            }
+            tailoredProfile=cleanProfile(reviewedProfile(source,body.tailoring,{pdfSummary}));
+            if(file) {
               tailoredPdf=await updateUploadedPdf(Buffer.from(file.content),source,tailoredProfile);
               const latest=customerForUser(requireUser(request),customer.id);
               if(latest.revision!==current.revision || latest.resume_version_id!==current.resume_version_id || resumeFileMetadata(customer.id,current.resume_version_id)?.key!==fileMeta.key)fail(409,"The resume changed. Close this draft and generate a new one.");

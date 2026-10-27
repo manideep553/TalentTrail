@@ -114,6 +114,17 @@ test("resume drafts require access, cache unchanged requests, reject stale saves
     assert.ok(technologySaved.customer.profile.experiences[0].details.includes(technologyUse.evidence));
     customer=(await call(url+"/resume-versions/"+customer.resumeVersionId,"PUT",{activate:true,expectedRevision:technologySaved.customer.revision})).customer;
     assert.ok(!customer.profile.technologies.includes("Docker"));
+    // Skills supported by the summary are included automatically, not attributed to an employer.
+    customer=(await call(url,"PUT",{profile:{...customer.profile,summary:"Built React and TypeScript applications."},expectedRevision:customer.revision})).customer;
+    const automaticDraft=await call("/api/resume-tailor","POST",{...request,expectedRevision:customer.revision,expectedResumeSourceKey:customer.resumeSourceKey,
+      job:{...request.job,roleDetails:"Build React and TypeScript applications with Kubernetes."}});
+    assert.equal(automaticDraft.status,200);assert.deepEqual(automaticDraft.technologyConfirmations,[]);
+    assert.ok(automaticDraft.technologies.includes("TypeScript"));assert.ok(!automaticDraft.technologies.includes("Kubernetes"));
+    assert.equal(automaticDraft.technologyPlacements.find(item=>item.technology==="TypeScript").section,"summary");
+    const autoSaved=await call(url+"/resume-versions","POST",{name:"Automatic skill focus",expectedRevision:automaticDraft.sourceRevision,tailoring:{technologies:automaticDraft.technologies}});
+    assert.equal(autoSaved.status,201);assert.ok(autoSaved.customer.profile.technologies.includes("TypeScript"));
+    assert.equal(autoSaved.customer.profile.experiences[0].details,customer.profile.experiences[0].details);
+    customer=(await call(url+`/resume-versions/${customer.resumeVersionId}`,"PUT",{activate:true,expectedRevision:autoSaved.customer.revision})).customer;
     // A profile edited while inference is running must not receive an obsolete draft.
     const pending=call("/api/resume-tailor","POST",{...request,expectedRevision:customer.revision,expectedResumeSourceKey:customer.resumeSourceKey,job:{...request.job,roleDetails:"A different frontend role."}});
     await new Promise(resolve=>setTimeout(resolve,70));
@@ -128,8 +139,10 @@ test("resume drafts require access, cache unchanged requests, reject stale saves
     assert.equal((await switching).status,409);
     // A paraphrased profile summary must not prevent editing the actual uploaded PDF.
     customer=(await call(url,"GET")).customer;
+    customer=(await call(url,"PUT",{expectedRevision:customer.revision,profile:{...customer.profile,summary:"A shortened saved summary.",technologies:"JavaScript",
+      experiences:customer.profile.experiences.map(item=>({...item,details:"Improved accessible web interfaces."}))}})).customer;
     const {fragmentedPdf,summaryLines}=require("./test-fixtures/fragmented-pdf.cjs");
-    const original=await fragmentedPdf({experienceDetails:customer.profile.experiences[0].details});
+    const original=await fragmentedPdf({technologies:"JavaScript",experienceDetails:customer.profile.experiences[0].details});
     const upload=await fetch(base+url+`/resume-file/${customer.resumeVersionId}`,{method:"PUT",headers:{...owner.headers,"Content-Type":"application/octet-stream","X-Resume-Name":"Fragmented.pdf"},body:original});
     assert.equal(upload.status,200);
     customer=(await call(url,"GET")).customer;
@@ -139,10 +152,12 @@ test("resume drafts require access, cache unchanged requests, reject stale saves
     const summaryChange=pdfDraft.changes.find(change=>change.field==="summary");
     assert.equal(summaryChange.original.replace(/\s+/g," "),summaryLines.join(" "));
     assert.equal(summaryChange.evidence,summaryChange.original);
-    const pdfTailoring={summary:summaryChange.text};
+    assert.ok(pdfDraft.technologies.includes("React"));assert.deepEqual(pdfDraft.technologyConfirmations,[]);
+    assert.equal(pdfDraft.technologyPlacements.find(item=>item.technology==="React").section,"summary");
+    const pdfTailoring={summary:summaryChange.text,technologies:pdfDraft.technologies};
     const previewBody={name:"PDF summary recovery",expectedResumeSourceKey:customer.resumeSourceKey,expectedResumeFileKey:customer.uploadedResume.key,tailoring:pdfTailoring};
     const pdfPreview=await fetch(base+url+`/resume-versions/${customer.resumeVersionId}/draft-pdf`,{method:"POST",headers:owner.headers,body:JSON.stringify(previewBody)});
-    assert.equal(pdfPreview.status,200);
+    assert.equal(pdfPreview.status,200,pdfPreview.ok ? undefined : await pdfPreview.text());
     const recoveredText=(await pdfText(await pdfPreview.arrayBuffer()))[0].text.replace(/\s+/g," ");
     assert.ok(recoveredText.includes(summaryChange.text.replace(/\s+/g," ")));
     const pdfSaved=await call(url+"/resume-versions","POST",{...previewBody,expectedRevision:pdfDraft.sourceRevision});

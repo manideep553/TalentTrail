@@ -19,6 +19,32 @@
       .filter(line=>line.length<=1000 && tech.mentions(line,name) && !uncertain.test(line) && !deniedUsage.test(line) && !withoutTechnology(line,name))
       .map(evidence=>({experienceIndex:index,evidence:evidence.trim(),label:[item.title,item.company].filter(Boolean).join(" at ")})));
   }
+  function positiveEvidence(text,name) {
+    return String(text || "").split(/\n+|(?<=[.!?])\s+/).map(line=>line.trim()).find(line=>
+      tech.mentions(line,name) && !uncertain.test(line) && !deniedUsage.test(line) && !withoutTechnology(line,name)) || "";
+  }
+  function supportingEvidence(profile,name,options={}) {
+    const work=workEvidence(profile,name)[0];
+    if(work)return {...work,section:"experience"};
+    for(const [section,text] of [["summary",options.pdfSummary || profile.summary],["summary",profile.experienceSummary],["technologies",profile.technologies],["technologies",profile.skills]]) {
+      const evidence=positiveEvidence(text,name);
+      if(evidence)return {experienceIndex:null,section,evidence};
+    }
+    return null;
+  }
+  function automaticPlacements(profile,job,options={}) {
+    return postingTechnologies(job).flatMap((technology,index)=>{
+      const source=supportingEvidence(profile,technology,options);
+      if(!source)return [];
+      const structured=(job.postingTechnologies || []).find(item=>tech.key(item.name)===tech.key(technology));
+      return [{technology,...source,importance:structured?.strength==="required" ? "required" : "relevant",order:index}];
+    }).sort((a,b)=>Number(b.importance==="required")-Number(a.importance==="required") || a.order-b.order)
+      .map(({order,...placement})=>placement);
+  }
+  function prioritize(value,placements) {
+    const order=new Map(placements.map((item,index)=>[tech.key(item.technology),index]));
+    return list(value).sort((a,b)=>(order.get(tech.key(a)) ?? order.size)-(order.get(tech.key(b)) ?? order.size)).join(", ");
+  }
   function review(profile,job) {
     const listed=new Set(list(profile.technologies).map(tech.key));
     return postingTechnologies(job).map(name=>({name,key:tech.key(name),listed:listed.has(tech.key(name)),work:workEvidence(profile,name),
@@ -55,9 +81,10 @@
     return result;
   }
   function unsupported(text,source,names=[]) {
-    return unique([...tech.detect(text),...names.filter(name=>tech.mentions(text,name))]).filter(name=>!tech.mentions(source,name));
+    return unique([...tech.detect(text),...names.filter(name=>tech.mentions(text,name))]).filter(name=>
+      !tech.mentions(source,name) || (positiveEvidence(text,name) && !positiveEvidence(source,name)));
   }
-  const api={review,postingTechnologies,confirmUses,augment,unsupported};
+  const api={review,postingTechnologies,confirmUses,augment,unsupported,supportingEvidence,automaticPlacements,prioritize};
   if(typeof module!=="undefined" && module.exports)module.exports=api;
   else root.resumeTechnologies=api;
 })(typeof window!=="undefined" ? window : globalThis);

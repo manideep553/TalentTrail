@@ -287,16 +287,7 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent); box-sha
 .tailor-original, .tailor-change blockquote { white-space: pre-wrap; overflow-wrap: anywhere; }
 .tailor-change blockquote { border-left: 2px solid #9bbcaf; padding: 8px 12px; margin: 10px 0 0; background: #f3f8f5; }
 .tailor-skills { line-height: 1.7; font-size: 12px; overflow-wrap: anywhere; margin: 0; }
-.tailor-tech-summary h3, .tailor-tech-placements h3 { font-size: 14px; margin: 0 0 6px; }
-.tailor-technology-list { min-width: 0; }
-.tailor-tech-row { padding: 16px 0; border-bottom: 1px solid var(--line); min-width: 0; }
-.tailor-tech-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
-.tailor-tech-heading h4 { font-size: 14px; margin: 0; overflow-wrap: anywhere; }
-.tailor-tech-state { color: #6d757b; font-size: 11px; }
-.tailor-tech-state.is-found { color: #287758; }
-.tailor-tech-fields { border: 0; border-left: 2px solid #dce8e1; margin: 14px 0 0; padding: 0 0 0 16px; min-width: 0; }
-.tailor-tech-fields label { margin: 12px 0 6px; font-size: 12px; }
-.tailor-tech-fields textarea { width: 100%; }
+.tailor-skills-heading, .tailor-tech-placements h3 { font-size: 14px; margin: 0 0 6px; }
 .tailor-tech-placements { border-left: 2px solid #85b49a; padding-left: 14px; }
 .tailor-tech-placements ul { padding: 0; margin: 10px 0 0; list-style: none; }
 .tailor-tech-placements li { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 6px 0; font-size: 12px; overflow-wrap: anywhere; }
