@@ -1,0 +1,27 @@
+# Caddy terminates HTTPS (certificates are issued and renewed automatically) and passes
+# requests to TalentTrail on this machine. Replace the domain, then:
+#   sudo cp deploy/Caddyfile /etc/caddy/Caddyfile && sudo systemctl reload caddy
+your-domain.example {
+	encode gzip
+	# Uploads are read in the browser; the largest request the app accepts is under 1 MB.
+	request_body {
+		max_size 1MB
+	}
+	reverse_proxy 127.0.0.1:4173 {
+		# The app is told the visitor's address by this proxy only.
+		header_up X-Forwarded-For {remote_host}
+		transport http {
+			response_header_timeout 60s
+		}
+	}
+	header {
+		-Server
+		-Via
+	}
+	log {
+		output file /var/log/caddy/talenttrail.log {
+			roll_size 10MB
+			roll_keep 10
+		}
+	}
+}

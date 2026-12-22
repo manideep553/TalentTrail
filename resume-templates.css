@@ -1,0 +1,199 @@
+/* Resume templates and the Tailor resume screen.
+   The "Modern" and "Classic" resume styles adapt Resume Matcher's Clean and LaTeX templates
+   (https://github.com/srbhr/Resume-Matcher), Apache License 2.0. "Side headings", "Panels", "Editorial"
+   and "Sidebar" adapt Reactive Resume's Bronzor, Lapras, Smeargle and Ditgar designs
+   (https://github.com/AmruthPillai/Reactive-Resume), Copyright (c) 2026 Amruth Pillai, MIT License.
+   See third-party-notices.txt. */
+
+/* ---- Resume page: shared ----
+   Sizes are in em so that .rt-roomy can scale a short resume up as a whole. */
+.rt { font-size: 10.5pt; line-height: 1.42; color: #2a333c; overflow-wrap: anywhere; text-rendering: geometricPrecision; --gap: 1.35em; --accent: #0b6650; }
+.rt.rt-roomy { font-size: 11.5pt; line-height: 1.55; --gap: 1.8em; }
+.rt h1, .rt h2, .rt p, .rt ul { margin: 0; }
+.rt h1 { font-size: 2.6em; line-height: 1.08; color: #11181f; }
+.rt h2 { font-size: 1.14em; line-height: 1.3; margin: 0 0 0.55em; break-after: avoid; page-break-after: avoid; }
+.rt a { color: inherit; text-decoration: none; }
+.rt strong { color: #11181f; }
+.rt .rt-headline { font-size: 1.24em; line-height: 1.3; margin-top: 0.25em; }
+.rt .rt-contact { font-size: 0.92em; margin-top: 0.5em; color: #4a5763; }
+.rt .rt-contact + .rt-contact { margin-top: 0.1em; }
+.rt .rt-contact span { white-space: nowrap; }
+.rt .rt-contact .rt-sep { white-space: pre-wrap; }
+.rt .rt-section { margin-top: var(--gap); }
+.rt .rt-section > p + p { margin-top: 0.3em; }
+.rt .rt-role + .rt-role { margin-top: 1em; }
+.rt .rt-entry + .rt-entry, .rt .rt-line + .rt-entry { margin-top: 0.6em; }
+.rt .rt-role-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12pt; break-after: avoid; page-break-after: avoid; }
+.rt .rt-role .rt-role-head strong { font-size: 1.07em; }
+.rt .rt-company { color: #4a5763; break-after: avoid; page-break-after: avoid; }
+.rt .rt-dates { flex-shrink: 0; white-space: nowrap; font-size: 0.92em; color: #4a5763; }
+.rt ul { padding-left: 1.25em; margin-top: 0.3em; list-style: disc; }
+.rt li { margin-top: 0.2em; padding-left: 0.15em; break-inside: avoid; page-break-inside: avoid; }
+.rt li::marker { color: var(--accent); }
+.rt p, .rt li { orphans: 2; widows: 2; }
+
+/* Modern: large sans name, one green accent, a firm line under the header */
+.rt-modern { font-family: "Helvetica Neue", Helvetica, Arial, "Liberation Sans", sans-serif; }
+.rt-modern .rt-header { border-bottom: 2pt solid var(--accent); padding-bottom: 0.9em; }
+.rt-modern h1 { font-weight: 700; letter-spacing: -0.015em; }
+.rt-modern .rt-headline { color: var(--accent); font-weight: 600; }
+.rt-modern h2 { font-weight: 700; color: var(--accent); }
+.rt-modern .rt-company { font-weight: 500; }
+
+/* Classic: serif, centred, capital headings between fine rules */
+.rt-classic { font-family: Georgia, Cambria, "Times New Roman", "Liberation Serif", serif; color: #1f1f1f; --accent: #1f1f1f; }
+.rt-classic .rt-header { text-align: center; border-bottom: 0.75pt solid #1f1f1f; padding-bottom: 1em; }
+.rt-classic h1 { font-weight: 400; letter-spacing: 0.02em; }
+.rt-classic .rt-headline { font-style: italic; color: #3d3d3d; }
+.rt-classic h2 { font-size: 1em; font-weight: 700; color: #1f1f1f; text-transform: uppercase; letter-spacing: 0.07em; border-bottom: 0.5pt solid #9a9a9a; padding-bottom: 0.25em; }
+.rt-classic .rt-company { font-style: italic; }
+
+/* First job: friendly sans, tinted header that makes a short resume look complete */
+.rt-first { font-family: Calibri, Carlito, "Segoe UI", Arial, sans-serif; font-size: 11pt; line-height: 1.38; --gap: 1.2em; --accent: #1d4f8c; }
+.rt-first.rt-roomy { font-size: 11.75pt; line-height: 1.5; --gap: 1.5em; }
+.rt-first .rt-header { background: #eaf1f9; padding: 1.2em 1.3em 1.25em; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+.rt-first h1 { font-weight: 700; color: var(--accent); }
+.rt-first .rt-headline { color: #2a333c; }
+.rt-first h2 { font-size: 1.2em; font-weight: 700; color: var(--accent); border-bottom: 0.75pt solid #c3d3e6; padding-bottom: 0.2em; }
+
+/* Side headings: section names in a left column, a blue rule above each section */
+.rt-labelled { font-family: "Helvetica Neue", Helvetica, Arial, "Liberation Sans", sans-serif; --accent: #2d5a96; --gap: 1em; }
+.rt-labelled.rt-roomy { --gap: 1.45em; }
+.rt-labelled .rt-header { text-align: center; padding-bottom: 0.3em; }
+.rt-labelled h1 { font-weight: 600; font-size: 2.3em; }
+.rt-labelled .rt-section { display: grid; grid-template-columns: 22% minmax(0, 1fr); border-top: 0.75pt solid var(--accent); padding-top: 0.7em; }
+.rt-labelled .rt-section > * { grid-column: 2; }
+.rt-labelled .rt-section > h2 { grid-column: 1; grid-row: 1; margin: 0; font-size: 1em; font-weight: 700; color: var(--accent); }
+
+/* Panels: each section in a thin rounded box with its heading set into the top edge */
+.rt-panels { font-family: "Segoe UI", "Helvetica Neue", Arial, "Liberation Sans", sans-serif; --accent: #374151; --gap: 1.45em; }
+.rt-panels.rt-roomy { --gap: 1.85em; }
+.rt-panels .rt-header, .rt-panels .rt-section { border: 0.75pt solid #c3c9d0; border-radius: 4pt; padding: 1em 1.1em; }
+.rt-panels .rt-section { padding-top: 0.35em; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.rt-panels h1, .rt-panels h2 { font-family: Georgia, Cambria, "Times New Roman", "Liberation Serif", serif; font-weight: 700; }
+.rt-panels h1 { font-size: 2.2em; }
+.rt-panels h2 { width: fit-content; margin: -1.05em 0 0.35em -0.3em; padding: 0 0.5em; background: #fff; color: #11181f; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+
+/* Editorial: job title above a large serif name, then a lead paragraph */
+.rt-editorial { font-family: "Segoe UI", "Helvetica Neue", Arial, "Liberation Sans", sans-serif; --accent: #1f6355; }
+.rt-editorial .rt-header { display: flex; flex-direction: column; border-bottom: 0.5pt solid #2a333c; padding-bottom: 1em; }
+.rt-editorial h1, .rt-editorial h2 { font-family: Georgia, Cambria, "Times New Roman", "Liberation Serif", serif; font-weight: 700; }
+.rt-editorial h1 { font-size: 3em; letter-spacing: -0.015em; }
+.rt-editorial .rt-headline { order: -1; margin: 0 0 0.5em; font-size: 0.88em; font-weight: 700; text-transform: uppercase; letter-spacing: 0.12em; color: var(--accent); }
+.rt-editorial .rt-summary h2 { display: none; }
+.rt-editorial .rt-summary p { max-width: 88%; font-size: 1.15em; line-height: 1.6; }
+.rt-editorial h2 { font-size: 1.25em; color: #11181f; }
+
+/* Sidebar: name block and tinted column on the left, experience on the right */
+.rt-sidebar { font-family: "Segoe UI", "Helvetica Neue", Arial, "Liberation Sans", sans-serif; --accent: #5b4391; --gap: 1.2em; display: grid; grid-template-columns: 34% minmax(0, 1fr); grid-template-rows: auto 1fr; }
+.rt-sidebar .rt-header { grid-column: 1; grid-row: 1; background: var(--accent); padding: 1.5em 1.2em; }
+.rt-sidebar .rt-header h1, .rt-sidebar .rt-header p { color: #fff; }
+.rt-sidebar h1 { font-size: 2em; font-weight: 700; }
+.rt-sidebar .rt-headline { font-size: 1.1em; }
+.rt-sidebar .rt-contact { font-size: 0.88em; }
+.rt-sidebar .rt-contact .rt-sep { display: none; }
+.rt-sidebar .rt-contact span:not(.rt-sep) { display: block; white-space: normal; }
+.rt-sidebar .rt-side { grid-column: 1; grid-row: 2; background: #ebe6f5; padding: 0 1.2em 1.4em; }
+.rt-sidebar .rt-main { grid-column: 2; grid-row: 1 / span 2; padding-left: 1.6em; }
+.rt-sidebar .rt-main .rt-section:first-child { margin-top: 0; }
+.rt-sidebar .rt-header, .rt-sidebar .rt-side { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+.rt-sidebar h2 { font-weight: 700; color: var(--accent); border-bottom: 0.75pt solid var(--accent); padding-bottom: 0.15em; }
+.rt-sidebar .rt-role-head strong { border-left: 2pt solid var(--accent); padding-left: 0.45em; margin-left: -0.6em; }
+.rt-sidebar .rt-side .rt-role-head { display: block; }
+.rt-sidebar .rt-side .rt-role-head strong { border: 0; padding: 0; margin: 0; }
+.rt-sidebar .rt-side strong { display: block; }
+/* The tint is also painted on the page itself, so it runs to the end of every page. */
+.rt-sidebar { background: linear-gradient(to right, #ebe6f5 34%, transparent 34%) content-box; -webkit-box-decoration-break: clone; box-decoration-break: clone; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+.tailor-page.rt-sidebar { background: linear-gradient(to right, #ebe6f5 34%, transparent 34%) content-box, #fff; }
+.tailor-page.rt-sidebar:not([data-a4]) { display: block; background: #fff; }
+.tailor-page.rt-sidebar:not([data-a4]) .rt-main { padding: 1.2em 0; }
+.tailor-page.rt-sidebar:not([data-a4]) .rt-side { padding-top: 0.1em; }
+
+/* ---- Tailor resume screen ---- */
+.tailor-dialog { width: min(1240px, calc(100% - 24px)); max-width: none; }
+.tailor-dialog .dialog-heading { align-items: flex-start; }
+.tailor-layout { display: grid; grid-template-columns: minmax(0, 420px) minmax(0, 1fr); gap: 28px; align-items: start; }
+.tailor-controls { display: grid; gap: 24px; min-width: 0; }
+.tailor-block { display: grid; gap: 12px; min-width: 0; }
+.tailor-block h3 { font-size: 14px; font-weight: 650; }
+.tailor-block h4 { font-size: 13px; font-weight: 600; margin-bottom: 8px; }
+.tailor-score { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.tailor-score strong { font-size: 20px; color: var(--accent-ink); }
+.tailor-score + .strength-meter::-webkit-progress-value { background: var(--accent); }
+.tailor-score + .strength-meter::-moz-progress-bar { background: var(--accent); }
+.tailor-hint { font-size: 12px; line-height: 1.5; color: var(--muted); }
+.tailor-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 0; margin: 0; list-style: none; }
+.tailor-chips li { padding: 2px 10px; font-size: 12px; border-radius: var(--radius-pill); background: var(--accent-soft); color: var(--accent-ink); }
+.tailor-missing { display: flex; flex-wrap: wrap; gap: 8px 16px; }
+.tailor-check { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; font-weight: 400; line-height: 1.5; color: var(--ink); cursor: pointer; }
+.tailor-check input { width: 16px; height: 16px; min-height: 0; margin: 2px 0 0; flex-shrink: 0; accent-color: var(--accent); }
+.tailor-check small { color: var(--muted); }
+.tailor-templates { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.tailor-template { position: relative; display: flex; flex-direction: column; gap: 8px; padding: 8px; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); cursor: pointer; }
+.tailor-template:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+.tailor-template:has(input:focus-visible) { box-shadow: var(--focus-ring); }
+.tailor-template input { position: absolute; opacity: 0; width: 1px; height: 1px; min-height: 0; }
+.tailor-template strong { display: block; font-size: 13px; color: var(--ink); }
+.tailor-template em { display: block; font-size: 12px; font-style: normal; font-weight: 600; color: var(--accent-ink); }
+.tailor-thumb { display: block; height: 150px; overflow: hidden; border: 1px solid var(--line); background: #fff; pointer-events: none; user-select: none; }
+.tailor-thumb > .rt:not(.rt-sidebar) { display: block; }
+.tailor-thumb > .rt { width: 210mm; padding: 14mm; min-height: 297mm; }
+.tailor-best { margin-top: 8px; font-size: 12px; color: var(--muted); }
+.tailor-role { border: 0; padding: 0; margin: 0; min-width: 0; }
+.tailor-role + .tailor-role { margin-top: 16px; }
+.tailor-role legend { padding: 0; font-size: 13px; font-weight: 600; margin-bottom: 8px; }
+.tailor-bullet { padding: 8px 0; border-top: 1px solid var(--line); }
+.tailor-bullet.is-out .tailor-check span { color: var(--muted); }
+.tailor-bullet .tailor-hint, .tailor-bullet-actions { padding-left: 24px; }
+.tailor-bullet-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.tailor-bullet-actions:empty { display: none; }
+.tailor-suggestion { display: grid; gap: 10px; margin: 8px 0 4px 24px; padding: 12px; border: 1px solid var(--info-border); border-radius: var(--radius-sm); background: var(--info-soft); font-size: 13px; line-height: 1.5; }
+.tailor-suggestion strong { display: block; font-size: 12px; color: var(--muted); }
+.tailor-suggestion .tailor-bullet-actions { padding-left: 0; }
+#tailorSummarySuggestion .tailor-suggestion { margin-left: 0; }
+#tailorSummaryImprove { justify-self: start; }
+.tailor-changes { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.6; }
+.tailor-ai { padding: 16px; border-radius: var(--radius-sm); background: var(--surface-muted); font-size: 13px; line-height: 1.6; }
+.tailor-result { position: sticky; top: 0; min-width: 0; }
+.tailor-pages { font-size: 13px; color: var(--muted); margin-bottom: 8px; }
+.tailor-paper { max-height: calc(100vh - 260px); overflow: auto; padding: 16px; border-radius: var(--radius-sm); background: var(--surface-muted); }
+.tailor-page { width: 100%; max-width: 210mm; margin: 0 auto; padding: 14mm; background: #fff; border: 1px solid var(--line); box-shadow: var(--shadow-sm); }
+.tailor-page[data-a4] { width: 210mm; max-width: none; min-height: 297mm; padding: 14mm; }
+.tailor-footer { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: flex-end; gap: 12px; position: sticky; bottom: -26px; z-index: 1; margin: 24px -26px -26px; padding: 14px 26px; border-top: 1px solid var(--line); background: var(--surface); }
+.tailor-footer > .tailor-hint, .tailor-footer > .form-error { flex-basis: 100%; text-align: right; }
+.tailor-save { display: flex; flex: 1 1 340px; align-items: flex-end; gap: 12px; }
+.tailor-save label { flex: 1; min-width: 0; }
+.tailor-offscreen { position: absolute; left: 0; top: 0; width: 0; height: 0; overflow: hidden; visibility: hidden; }
+#tailorPageUnit { height: 269mm; width: 1px; position: absolute; }
+.tailor-measure { position: absolute; width: 182mm; }
+.tailor-job { min-height: 34px; padding: 0 12px; font-size: 13px; white-space: nowrap; }
+.resume-version-controls #openTemplates { min-height: 42px; white-space: nowrap; }
+.app-footer .plain-button, .app-footer a { font-size: 12px; color: var(--muted); }
+.ai-dialog { width: min(600px, calc(100% - 32px)); font-size: 14px; line-height: 1.6; }
+.ai-dialog > p + .dialog-subheading, .ai-dialog dl + .dialog-subheading, .ai-dialog section > .dialog-subheading, .ai-dialog section + .dialog-subheading { margin-top: 20px; }
+.ai-dialog dl { display: grid; grid-template-columns: 130px 1fr; gap: 8px 16px; margin: 8px 0 0; }
+.ai-dialog dt { font-weight: 600; }
+.ai-dialog dd { margin: 0; }
+
+@media (max-width: 900px) {
+  .tailor-layout { grid-template-columns: minmax(0, 1fr); }
+  .tailor-result { position: static; }
+  .tailor-paper { max-height: none; padding: 8px; }
+  .tailor-page { padding: 20px; }
+  .tailor-footer { position: static; }
+}
+@media (max-width: 560px) {
+  .resume-version-controls { flex-wrap: wrap; }
+  .resume-version-controls label { flex-basis: 100%; }
+  .job-card-footer { flex-wrap: wrap; }
+  .tailor-save { flex-basis: 100%; flex-wrap: wrap; }
+  .ai-dialog dl { grid-template-columns: 1fr; gap: 0; }
+  .ai-dialog dd { margin-bottom: 10px; }
+}
+
+@page { size: A4; margin: 14mm; }
+@media print {
+  dialog { display: none !important; }
+  .rt { display: block; }
+  .rt.rt-sidebar { display: grid; }
+}

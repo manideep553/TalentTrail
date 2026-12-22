@@ -1,0 +1,22 @@
+Arjun Mehta
+arjun.mehta@example.test | 9876543210 | Pune
+
+Summary
+QA engineer with 4+ years in test automation.
+
+Professional Experience
+QA Automation Engineer at Tata Digital (June 2022 - Present)
+Built a Selenium and Playwright suite covering 600 checkout scenarios
+Reduced regression time from 3 days to 5 hours
+
+Test Engineer at Infosys Limited (Aug 2020 - May 2022)
+Wrote API tests in Postman and Python
+
+Key Skills
+Selenium • Playwright • Python • Jira • Test planning • API testing
+
+Academic Qualifications
+B.E. Electronics, Pune University (2016-2020)
+
+Certifications
+ISTQB Foundation Level

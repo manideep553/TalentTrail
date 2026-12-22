@@ -1,0 +1,34 @@
+Priya Raman
+Senior Frontend Engineer
+Bengaluru, India | priya.raman@example.test | +91 98765 43210
+linkedin.com/in/priyaraman | github.com/priyaraman
+
+PROFESSIONAL SUMMARY
+Frontend engineer with 6 years of experience building React products for fintech teams. Led design-system adoption across four squads and cut bundle sizes by a third.
+
+TECHNICAL SKILLS
+Languages: JavaScript, TypeScript, Python
+Frameworks: React, Redux, Next.js, Node.js
+Tools: Git, Docker, Jest, Cypress, AWS
+Other: Accessibility, Design systems, Mentoring
+
+WORK EXPERIENCE
+Senior Frontend Engineer | Finlytics Pvt Ltd | Bengaluru
+Feb 2023 – Present
+• Built the onboarding flow used by 40k merchants
+• Cut bundle size by 38% with code splitting
+
+Software Engineer, Bluepeak Labs
+Jan 2021 - Jan 2023
+- Shipped the reporting dashboard in React and GraphQL
+- Mentored two interns
+
+EDUCATION
+B.Tech Computer Science, Anna University, 2016 - 2020
+CGPA 8.6
+
+CERTIFICATIONS
+AWS Certified Developer – Associate (2024)
+
+LANGUAGES
+English, Tamil

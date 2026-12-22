@@ -1,0 +1,18 @@
+Sara Thomas — Data Analyst
+sara@example.test, +44 20 7946 0958
+
+I turn messy operational data into dashboards that people actually use, with five years across retail and logistics analytics teams in London and Kochi.
+
+EMPLOYMENT HISTORY
+
+Senior Data Analyst                                     2021-04 to present
+Northwind Logistics, London
+- Own the weekly KPI dashboards in Tableau and Power BI
+- Built dbt models on Snowflake
+
+Data Analyst                                            2019 – 2021
+Kochi Retail Group
+- SQL reporting and Excel forecasting
+
+EDUCATION
+MSc Statistics — University of Kerala

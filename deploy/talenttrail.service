@@ -1,0 +1,60 @@
+# TalentTrail as a locked-down system service (Ubuntu 22.04 / 24.04).
+# Install:  sudo cp deploy/talenttrail.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now talenttrail
+# Check the sandbox score:  systemd-analyze security talenttrail
+[Unit]
+Description=TalentTrail
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=talenttrail
+Group=talenttrail
+WorkingDirectory=/opt/talenttrail
+# Secrets live here, readable by root only. systemd passes them to the app.
+EnvironmentFile=/etc/talenttrail/talenttrail.env
+Environment=NODE_ENV=production
+# Only the reverse proxy on this machine can reach the app.
+Environment=HOST=127.0.0.1
+Environment=PORT=4173
+Environment=TRUST_PROXY_HOPS=1
+Environment=APP_DATA_DIR=/var/lib/talenttrail
+ExecStart=/usr/bin/node server.js
+Restart=on-failure
+RestartSec=3
+
+# The app may write to its data folder and nowhere else.
+StateDirectory=talenttrail
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/talenttrail
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+NoNewPrivileges=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+RestrictNamespaces=true
+RestrictRealtime=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RemoveIPC=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged
+UMask=0077
+# A runaway process cannot take the whole server down.
+MemoryMax=600M
+TasksMax=200
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

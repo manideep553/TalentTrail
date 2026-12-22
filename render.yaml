@@ -1,0 +1,34 @@
+services:
+  - type: web
+    name: talenttrail
+    runtime: node
+    plan: starter
+    numInstances: 1
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /healthz
+    disk:
+      name: talenttrail-data
+      mountPath: /var/data/talenttrail
+      sizeGB: 5
+    envVars:
+      - key: NODE_VERSION
+        value: "24"
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: TRUST_PROXY_HOPS
+        value: "1"
+      - key: APP_DATA_DIR
+        value: /var/data/talenttrail
+      - key: BACKUP_DIR
+        value: /var/data/talenttrail/backups
+      - key: BACKUP_INTERVAL_HOURS
+        value: "24"
+      - key: BACKUP_RETENTION
+        value: "14"
+      - key: PUBLIC_ORIGIN
+        sync: false
+      - key: JOBSPIPE_API_KEY
+        sync: false

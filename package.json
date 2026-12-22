@@ -1,0 +1,15 @@
+{
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "test": "node --test accounts.test.js company-preferences.test.js security.test.js locations.test.js job-search.test.js role-options.test.js job-review.test.js job-description.test.js jobspipe.test.js jobspipe.integration.test.js fit-meter.test.js experience-options.test.js launch.test.js job-pagination.test.js job-library.test.js hosting.test.js hosting.integration.test.js resume-builder.test.js account-management.test.js hardening.test.js job-store.test.js resume-tailor.test.js groq-rewriter.test.js",
+    "backup": "node backups.js",
+    "audit": "node audit.js",
+    "export-jobs": "node export-jobs.js",
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "country-state-city": "3.2.1"
+  }
+}

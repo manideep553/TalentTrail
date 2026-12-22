@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite.part
+backups/
+.data/
+node_modules/
+
+# Local copies and system files
+_backup-*/
+app-*.zip
+.DS_Store

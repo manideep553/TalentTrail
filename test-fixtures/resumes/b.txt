@@ -1,0 +1,27 @@
+JOHN A. CARTER
+john.carter@example.test • (415) 555-0134 • San Francisco, CA
+https://www.linkedin.com/in/johncarter
+
+Objective: Backend developer seeking a platform role.
+
+Experience
+
+Acme Corporation — Backend Developer
+03/2019 - 08/2022
+Designed REST APIs in Java and Spring Boot serving 2M requests per day.
+Migrated the billing service to Kubernetes.
+
+Globex Inc.
+Junior Software Developer
+2017 - 2019
+* Maintained Oracle PL/SQL reports
+* Wrote JUnit tests
+
+Skills: Java, Spring Boot, PostgreSQL, Kafka, Docker, Kubernetes, Problem solving, Agile
+
+Education
+Bachelor of Science in Computer Science
+State University, 2013 - 2017
+
+Projects
+Open-source rate limiter written in Go with 300 GitHub stars.
